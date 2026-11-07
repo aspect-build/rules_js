@@ -19,8 +19,8 @@ const started = process.hrtime.bigint()
 // The name node and coverage.cjs give each V8 profile: coverage-<pid>-<timestamp>-<thread>.json.
 const PROFILE = /^coverage-\d+-\d+-\d+\.json$/
 
-// Every node process in the test has exited by now, so these are the profiles the report
-// reads. Listed up front so that only they are deleted, not other files in COVERAGE_DIR.
+// All the profiles the report reads have been written by now. Listed up front so that only
+// they are deleted, not other files in COVERAGE_DIR.
 let profiles = []
 try {
     profiles = fs

@@ -63,20 +63,11 @@ grep -q '^SF:js/private/test/coverage/' "$COVERAGE_OUTPUT_FILE" || { echo "expec
 grep -Eq '^DA:[0-9]+,[1-9]' "$COVERAGE_OUTPUT_FILE" || { echo "expected an executed line" >&2; exit 1; }
 grep -Eq '^DA:[0-9]+,0' "$COVERAGE_OUTPUT_FILE" || { echo "expected an unexecuted line" >&2; exit 1; }
 
-# coverage.js deletes the profiles it read once the report exists. A profile written
-# after that, such as one from coverage.js itself, is caught by the check below.
+# coverage.js deletes the profiles it read once the report exists, and coverage.cjs
+# runs it with an emptied NODE_V8_COVERAGE so that it writes none of its own.
 if ls "$COVERAGE_DIR"/coverage-*.json >/dev/null 2>&1; then
-    echo "expected the V8 profiles to be deleted after the report, got:" >&2
+    echo "expected no V8 profiles in COVERAGE_DIR after the report, got:" >&2
     ls "$COVERAGE_DIR"/coverage-*.json >&2
-    exit 1
-fi
-
-# The coverage hook in coverage.cjs runs coverage.js with an emptied
-# NODE_V8_COVERAGE, so coverage.js must not have written its own profile alongside
-# the ones it just read.
-if grep -l 'js/private/coverage/coverage.js' "$COVERAGE_DIR"/coverage-*.json >/dev/null 2>&1; then
-    echo "coverage.js wrote its own V8 profile into COVERAGE_DIR:" >&2
-    grep -l 'js/private/coverage/coverage.js' "$COVERAGE_DIR"/coverage-*.json >&2
     exit 1
 fi
 """,
