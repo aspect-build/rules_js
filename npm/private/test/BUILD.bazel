@@ -137,6 +137,14 @@ sh_test(
     toolchains = ["@rules_nodejs//nodejs:current_node_runtime"],
 )
 
+# Loading @npm//:defs.bzl must not fetch a __links repository per npm package
+sh_test(
+    name = "npm_defs_loads_test",
+    srcs = ["npm_defs_loads_test.sh"],
+    args = ["$(rootpath @npm//:defs.bzl)"],
+    data = ["@npm//:defs.bzl"],
+)
+
 js_test(
     name = "pkg_versions_test",
     data = [":node_modules"],
