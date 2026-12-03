@@ -289,6 +289,9 @@ const packageStoreSynced = new Map();
 // remain symlinks.
 let sandboxPackageStore = false;
 
+// The tool's child process, stopped with the devserver on SIGTERM or SIGHUP.
+let toolProcess;
+
 // Ensure that a directory exists. If it has not been previously created or does not exist then it
 // creates the directory, first recursively ensuring that its parent directory exists. Intentionally
 // synchronous to avoid race conditions between async promises. If we use `await fs.promises.mkdir(p)`
@@ -995,6 +998,7 @@ async function runIBazelProtocol(
             // latest files. This solves: https://github.com/aspect-build/rules_js/issues/1242
             stdio: ['pipe', 'inherit', 'inherit'],
         });
+        toolProcess = proc;
 
         proc.on('close', resolve);
 
@@ -1112,6 +1116,7 @@ async function runWatchProtocol(
 
             stdio: 'inherit',
         });
+        toolProcess = proc;
         proc.on('close', resolve);
     });
 
@@ -1262,6 +1267,19 @@ function onProcessEnd(callback) {
 
     // ctrl+c event
     process.on('SIGINT', callback);
+
+    // A supervisor such as ibazel stops the devserver with SIGTERM, and closing
+    // the terminal sends SIGHUP. Node exits on these without emitting 'exit', so
+    // clean up, stop the tool and exit with the conventional 128 + signal code.
+    for (const signal of ['SIGTERM', 'SIGHUP']) {
+        process.on(signal, () => {
+            callback();
+            if (toolProcess) {
+                toolProcess.kill(signal);
+            }
+            process.exit(128 + os.constants.signals[signal]);
+        });
+    }
 
     // Do not invoke on uncaught exception or errors to allow inspecting the sandbox
 }

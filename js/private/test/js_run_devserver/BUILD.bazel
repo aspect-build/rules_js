@@ -1,6 +1,6 @@
 load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@npm//js/private/test/js_run_devserver:jasmine/package_json.bzl", jasmine_bin = "bin")
-load("@rules_js//js:defs.bzl", "js_test")
+load("@rules_js//js:defs.bzl", "js_binary", "js_run_devserver", "js_test")
 load(":js_run_devserver_test.bzl", "js_run_devserver_test")
 
 package(default_testonly = True)
@@ -143,4 +143,35 @@ js_test(
     env = {
         "__RULES_JS_UNIT_TEST__": "1",
     },
+)
+
+js_binary(
+    name = "signal_cleanup_tool",
+    entry_point = "signal_cleanup_tool.mjs",
+)
+
+js_run_devserver(
+    name = "signal_cleanup_devserver",
+    tool = ":signal_cleanup_tool",
+)
+
+# Checks that a SIGTERM or SIGHUP to the devserver removes its sandbox and stops
+# its tool.
+js_test(
+    name = "signal_cleanup_test",
+    data = [":signal_cleanup_devserver"],
+    entry_point = "signal_cleanup.test.mjs",
+    tags = [
+        # devserver is meant to be `bazel run` locally.
+        # See https://github.com/aspect-build/rules_js/pull/1233
+        "no-remote-exec",
+        # The tool's execroot entry point is only there outside the sandbox, as
+        # under `bazel run`.
+        "no-sandbox",
+    ],
+    # POSIX signals.
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
 )
