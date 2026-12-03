@@ -240,9 +240,29 @@ async function laterSignalInTerminal({ secondCtrlC }) {
     } else {
         process.kill(run.group, 'SIGTERM')
     }
-    const seen = await finish(run, 'SIGINT')
-    if (!secondCtrlC && JSON.stringify(seen.map((s) => s.signal)) !== '["SIGTERM"]') {
-        fail(`${name}: expected the tool to get SIGTERM once, got ${JSON.stringify(seen)}`)
+    const seen = (await finish(run, 'SIGINT')).map((s) => s.signal)
+    // A tool that ignores SIGINT gets both Ctrl+Cs from the terminal and one
+    // passed on by the devserver once the second bounded the stop, then it is
+    // killed.
+    const want = secondCtrlC ? ['SIGINT', 'SIGINT', 'SIGINT'] : ['SIGTERM']
+    if (JSON.stringify(seen) !== JSON.stringify(want)) {
+        fail(`${name}: expected the tool to get ${JSON.stringify(want)}, got ${JSON.stringify(seen)}`)
+    }
+}
+
+// A SIGINT within REPEAT_SIGINT_MS of the Ctrl+C that started a stop in a
+// terminal is that Ctrl+C passed on by a launcher, and must not bound the stop:
+// a slow tool gets no SIGINT from the devserver.
+async function repeatedSigintInTerminal() {
+    const name = 'a SIGINT repeated at once in a terminal'
+    const toolShutdownMs = 2000
+    const run = await start(name, { toolShutdownMs, inTerminal: true })
+    process.kill(-run.group, 'SIGINT')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    process.kill(run.group, 'SIGINT')
+    const seen = (await finish(run, 'SIGINT')).map((s) => s.signal)
+    if (JSON.stringify(seen) !== '["SIGINT"]') {
+        fail(`${name}: expected the tool to get SIGINT once, got ${JSON.stringify(seen)}`)
     }
 }
 
@@ -265,3 +285,4 @@ await toolDiesBy('SIGKILL')
 await ctrlCInTerminal()
 await laterSignalInTerminal({ secondCtrlC: false })
 await laterSignalInTerminal({ secondCtrlC: true })
+await repeatedSigintInTerminal()

@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as child_process from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as readline from 'node:readline';
+import * as tty from 'node:tty';
 import * as net from 'node:net';
 
 /**
@@ -1298,18 +1299,19 @@ function onProcessEnd(callback) {
     // as "exit now", and the user can press it. Any later signal (a SIGINT only
     // after REPEAT_SIGINT_MS, since a launcher that runs node as a child passes
     // on the terminal's own Ctrl+C a moment later) bounds that wait, as when the
-    // SIGINT reached the devserver alone. Otherwise a repeat is ignored: such a
-    // launcher also passes on a signal a supervisor already sent the whole
-    // process group.
+    // SIGINT reached the devserver alone. Once the stop is bounded, a repeat is
+    // ignored: such a launcher also passes on a signal a supervisor already sent
+    // the whole process group.
     let stop;
     let stoppedAt;
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         process.on(signal, () => {
             if (!stop) {
-                stoppedAt = Date.now();
+                stoppedAt = perf_hooks.performance.now();
                 stop = stopTool();
-                const fromTerminal =
-                    signal === 'SIGINT' && process.stdin.isTTY;
+                // isatty, not process.stdin.isTTY, which would open stdin
+                // and could make a pipe the tool shares non-blocking.
+                const fromTerminal = signal === 'SIGINT' && tty.isatty(0);
                 if (!fromTerminal) {
                     stop.bound(signal);
                 }
@@ -1319,7 +1321,7 @@ function onProcessEnd(callback) {
                 });
             } else if (
                 signal !== 'SIGINT' ||
-                Date.now() - stoppedAt >= REPEAT_SIGINT_MS
+                perf_hooks.performance.now() - stoppedAt >= REPEAT_SIGINT_MS
             ) {
                 stop.bound(signal);
             }
