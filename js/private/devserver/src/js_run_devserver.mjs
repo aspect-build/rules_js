@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as child_process from 'node:child_process'
 import * as crypto from 'node:crypto'
 import * as readline from 'node:readline'
+import * as tty from 'node:tty'
 
 import {
     AspectWatchProtocol,
@@ -40,6 +41,24 @@ const packageStoreSynced = new Map()
 // store as the directories they link to. Only the relative node_modules links between packages
 // remain symlinks.
 let sandboxPackageStore = false
+
+// The tool's child process, stopped with the devserver on SIGINT, SIGTERM or
+// SIGHUP.
+let toolProcess
+
+// Removes the sandbox; set by onProcessEnd.
+let cleanUp = () => {}
+
+// Once a stop is bounded (see onProcessEnd), how long the tool gets to exit on
+// its own before the devserver passes the signal on (a supervisor such as
+// ibazel signals the whole process group, so the tool usually has it already),
+// and how long before the tool is killed.
+const TOOL_SIGNAL_DELAY_MS = 1000
+const TOOL_STOP_GRACE_MS = 5000
+
+// A SIGINT this long after the Ctrl+C that started a stop is the user's (or
+// another process's), not a launcher passing that Ctrl+C on.
+const REPEAT_SIGINT_MS = 500
 
 // Ensure that a directory exists. If it has not been previously created or does not exist then it
 // creates the directory, first recursively ensuring that its parent directory exists. Intentionally
@@ -679,9 +698,9 @@ async function main(args, sandbox, config) {
         }
     }
 
-    let exitCode
+    let exit
     if (process.env.ABAZEL_WATCH_SOCKET_FILE) {
-        exitCode = await runWatchProtocol(
+        exit = await runWatchProtocol(
             config,
             entriesPath,
             sandbox,
@@ -691,7 +710,7 @@ async function main(args, sandbox, config) {
             env
         )
     } else {
-        exitCode = await runIBazelProtocol(
+        exit = await runIBazelProtocol(
             config,
             entriesPath,
             sandbox,
@@ -702,8 +721,13 @@ async function main(args, sandbox, config) {
         )
     }
 
-    console.error(`child tool process exited with code ${exitCode}`)
-    process.exit(exitCode)
+    if (exit.signal) {
+        console.error(`child tool process was killed by ${exit.signal}`)
+        cleanUp()
+        reraise(exit.signal)
+    }
+    console.error(`child tool process exited with code ${exit.code}`)
+    process.exit(exit.code)
 }
 
 async function runIBazelProtocol(
@@ -747,8 +771,9 @@ async function runIBazelProtocol(
             // latest files. This solves: https://github.com/aspect-build/rules_js/issues/1242
             stdio: ['pipe', 'inherit', 'inherit'],
         })
+        toolProcess = proc
 
-        proc.on('close', resolve)
+        proc.on('close', (code, signal) => resolve({ code, signal }))
 
         // Process stdin data in order using a promise chain.
         let syncing = Promise.resolve()
@@ -864,7 +889,8 @@ async function runWatchProtocol(
 
             stdio: 'inherit',
         })
-        proc.on('close', resolve)
+        toolProcess = proc
+        proc.on('close', (code, signal) => resolve({ code, signal }))
     })
 
     // Run until either the child process exits or the watch protocol connection is closed.
@@ -1012,11 +1038,108 @@ function removeSandbox(sandbox) {
 }
 
 function onProcessEnd(callback) {
+    cleanUp = callback
+
     // node process exit
     process.on('exit', callback)
 
-    // ctrl+c event
-    process.on('SIGINT', callback)
+    // Ctrl+C sends SIGINT, a supervisor such as ibazel stops the devserver with
+    // SIGTERM, and closing the terminal sends SIGHUP. Node exits on SIGTERM and
+    // SIGHUP without emitting 'exit', and a listener keeps it running on any of
+    // them, so stop the tool first (it runs inside the sandbox), then clean up and
+    // end the way the signal would have.
+    //
+    // Ctrl+C in a terminal reaches the tool too, so the devserver leaves its
+    // shutdown to it, however long that takes: many tools take a second Ctrl+C
+    // as "exit now", and the user can press it. Any later signal (a SIGINT only
+    // after REPEAT_SIGINT_MS, since a launcher that runs node as a child passes
+    // on the terminal's own Ctrl+C a moment later) bounds that wait, as when the
+    // SIGINT reached the devserver alone. Once the stop is bounded, a repeat is
+    // ignored: such a launcher also passes on a signal a supervisor already sent
+    // the whole process group.
+    let stop
+    let stoppedAt
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        process.on(signal, () => {
+            if (!stop) {
+                stoppedAt = perf_hooks.performance.now()
+                stop = stopTool()
+                // isatty, not process.stdin.isTTY, which would open stdin
+                // and could make a pipe the tool shares non-blocking.
+                const fromTerminal = signal === 'SIGINT' && tty.isatty(0)
+                if (!fromTerminal) {
+                    stop.bound(signal)
+                }
+                stop.done.then(() => {
+                    callback()
+                    reraise(signal)
+                })
+            } else if (
+                signal !== 'SIGINT' ||
+                perf_hooks.performance.now() - stoppedAt >= REPEAT_SIGINT_MS
+            ) {
+                stop.bound(signal)
+            }
+        })
+    }
 
     // Do not invoke on uncaught exception or errors to allow inspecting the sandbox
+}
+
+// Ends this process the way `signal` would have, so that callers see a
+// signal-terminated process, as `forwardSignals` in node-bootstrap/util.cjs does.
+function reraise(signal) {
+    // With no listener left, node restores the signal's default disposition.
+    process.removeAllListeners(signal)
+    try {
+        process.kill(process.pid, signal)
+    } catch {
+        // The platform cannot raise this signal (SIGHUP on Windows).
+    }
+    // Only reached if the signal was not fatal.
+    process.exit(128 + (os.constants.signals[signal] ?? 0))
+}
+
+function killTool(signal) {
+    try {
+        toolProcess?.kill(signal)
+    } catch {
+        // The platform cannot send this signal (SIGHUP on Windows).
+    }
+}
+
+// Waits for the tool to exit. `done` resolves once it has; `bound(signal)`
+// limits the wait, the first time it is called: it passes `signal` on to the
+// tool if it is still running after TOOL_SIGNAL_DELAY_MS, and kills it after
+// TOOL_STOP_GRACE_MS. Only the tool's own process is signalled: if it is a
+// launcher that runs the program as its child (the hermetic launcher on Node
+// before 22.15, or a script that does not exec), the program gets the signal
+// only if the launcher passes it on, and the kill does not reach it.
+function stopTool() {
+    const tool = toolProcess
+    if (!tool || tool.exitCode !== null || tool.signalCode !== null) {
+        return { done: Promise.resolve(), bound: () => {} }
+    }
+    const timers = []
+    let resolveDone
+    const done = new Promise((resolve) => (resolveDone = resolve))
+    tool.once('exit', () => {
+        timers.forEach(clearTimeout)
+        resolveDone()
+    })
+    let bounded = false
+    function bound(signal) {
+        if (bounded || tool.exitCode !== null || tool.signalCode !== null) {
+            return
+        }
+        bounded = true
+        timers.push(
+            setTimeout(() => killTool(signal), TOOL_SIGNAL_DELAY_MS),
+            setTimeout(() => killTool('SIGKILL'), TOOL_STOP_GRACE_MS),
+            // An exit that never comes, even after SIGKILL, must not hold the
+            // devserver open.
+            setTimeout(resolveDone, TOOL_STOP_GRACE_MS + 1000)
+        )
+    }
+    return { done, bound }
 }
