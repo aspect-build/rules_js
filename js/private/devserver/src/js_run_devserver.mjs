@@ -44,6 +44,9 @@ let sandboxPackageStore = false
 // The tool's child process, stopped with the devserver on SIGTERM or SIGHUP.
 let toolProcess
 
+// How long the tool gets to exit on SIGTERM or SIGHUP before it is killed.
+const TOOL_STOP_GRACE_MS = 3000
+
 // Ensure that a directory exists. If it has not been previously created or does not exist then it
 // creates the directory, first recursively ensuring that its parent directory exists. Intentionally
 // synchronous to avoid race conditions between async promises. If we use `await fs.promises.mkdir(p)`
@@ -1025,16 +1028,42 @@ function onProcessEnd(callback) {
 
     // A supervisor such as ibazel stops the devserver with SIGTERM, and closing
     // the terminal sends SIGHUP. Node exits on these without emitting 'exit', so
-    // clean up, stop the tool and exit with the conventional 128 + signal code.
+    // stop the tool first (it runs inside the sandbox), then clean up and exit
+    // with the conventional 128 + signal code.
+    let stopping = false
     for (const signal of ['SIGTERM', 'SIGHUP']) {
         process.on(signal, () => {
-            callback()
-            if (toolProcess) {
-                toolProcess.kill(signal)
+            if (stopping) {
+                return
             }
-            process.exit(128 + os.constants.signals[signal])
+            stopping = true
+            stopTool(signal).then(() => {
+                callback()
+                process.exit(128 + os.constants.signals[signal])
+            })
         })
     }
 
     // Do not invoke on uncaught exception or errors to allow inspecting the sandbox
+}
+
+// Pass `signal` on to the tool and resolve once it has exited, killing it if it
+// is still running after TOOL_STOP_GRACE_MS.
+function stopTool(signal) {
+    const tool = toolProcess
+    if (!tool || tool.exitCode !== null || tool.signalCode !== null) {
+        return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+        const kill = setTimeout(() => tool.kill('SIGKILL'), TOOL_STOP_GRACE_MS)
+        // An exit that never comes, even after SIGKILL, must not hold the
+        // devserver open.
+        const giveUp = setTimeout(resolve, TOOL_STOP_GRACE_MS + 1000)
+        tool.once('exit', () => {
+            clearTimeout(kill)
+            clearTimeout(giveUp)
+            resolve()
+        })
+        tool.kill(signal)
+    })
 }
