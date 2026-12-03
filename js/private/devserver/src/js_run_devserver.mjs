@@ -41,16 +41,17 @@ const packageStoreSynced = new Map()
 // remain symlinks.
 let sandboxPackageStore = false
 
-// The tool's child process, stopped with the devserver on SIGTERM or SIGHUP.
+// The tool's child process, stopped with the devserver on SIGINT, SIGTERM or
+// SIGHUP.
 let toolProcess
 
 // Removes the sandbox; set by onProcessEnd.
 let cleanUp = () => {}
 
-// After SIGTERM or SIGHUP, how long the tool gets to exit on its own before the
-// devserver passes the signal on (a supervisor such as ibazel signals the whole
-// process group, so the tool usually has it already), and how long before the
-// tool is killed.
+// After SIGINT, SIGTERM or SIGHUP, how long the tool gets to exit on its own
+// before the devserver passes the signal on (Ctrl+C and a supervisor such as
+// ibazel signal the whole process group, so the tool usually has it already),
+// and how long before the tool is killed.
 const TOOL_SIGNAL_DELAY_MS = 1000
 const TOOL_STOP_GRACE_MS = 5000
 
@@ -1037,17 +1038,15 @@ function onProcessEnd(callback) {
     // node process exit
     process.on('exit', callback)
 
-    // ctrl+c event
-    process.on('SIGINT', callback)
-
-    // A supervisor such as ibazel stops the devserver with SIGTERM, and closing
-    // the terminal sends SIGHUP. Node exits on these without emitting 'exit', so
-    // stop the tool first (it runs inside the sandbox), then clean up and end the
-    // way the signal would have. A repeat is ignored: a launcher that runs node as
-    // a child passes on the signal a supervisor already sent the whole process
-    // group, and the stop is bounded anyway.
+    // Ctrl+C sends SIGINT, a supervisor such as ibazel stops the devserver with
+    // SIGTERM, and closing the terminal sends SIGHUP. Node exits on SIGTERM and
+    // SIGHUP without emitting 'exit', and a listener keeps it running on any of
+    // them, so stop the tool first (it runs inside the sandbox), then clean up and
+    // end the way the signal would have. A repeat is ignored: a launcher that runs
+    // node as a child passes on the signal a supervisor already sent the whole
+    // process group, and the stop is bounded anyway.
     let stopping = false
-    for (const signal of ['SIGTERM', 'SIGHUP']) {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         process.on(signal, () => {
             if (stopping) {
                 return
@@ -1071,7 +1070,7 @@ function reraise(signal) {
     try {
         process.kill(process.pid, signal)
     } catch {
-        // The platform cannot raise it (Windows).
+        // The platform cannot raise this signal (SIGHUP on Windows).
     }
     // Only reached if the signal was not fatal.
     process.exit(128 + (os.constants.signals[signal] ?? 0))
@@ -1081,8 +1080,7 @@ function killTool(signal) {
     try {
         toolProcess?.kill(signal)
     } catch {
-        // The tool already exited, or the platform cannot send the signal
-        // (SIGHUP on Windows).
+        // The platform cannot send this signal (SIGHUP on Windows).
     }
 }
 
