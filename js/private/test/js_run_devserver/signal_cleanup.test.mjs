@@ -4,8 +4,9 @@
 // sent to its whole process group as a terminal or ibazel does (the tool must
 // get it once, not twice), and with a tool that does not exit on the signal.
 // Also checks that when the tool dies by a signal on its own, the devserver
-// removes its sandbox and ends by that signal, and that Ctrl+C in a terminal
-// leaves a slow tool to finish its own shutdown.
+// removes its sandbox and ends by that signal, that Ctrl+C in a terminal
+// leaves a slow tool to finish its own shutdown, and that a later signal ends
+// that wait.
 import * as child_process from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -101,7 +102,7 @@ async function start(
         ? [devserver, []]
         : os.platform() === 'darwin'
           ? ['script', ['-q', '/dev/null', devserver]]
-          : ['script', ['-q', '-e', '-c', devserver, '/dev/null']]
+          : ['script', ['-q', '-e', '-c', `'${devserver}'`, '/dev/null']]
     const proc = child_process.spawn(command, args, {
         detached: true,
         env,
@@ -218,6 +219,33 @@ async function ctrlCInTerminal() {
     }
 }
 
+// In a terminal, a stop that waits for the tool ends once another signal comes:
+// a SIGTERM after a SIGINT sent to the devserver alone (the tool never got
+// one), or a second Ctrl+C for a tool that does not exit on SIGINT.
+async function laterSignalInTerminal({ secondCtrlC }) {
+    const name = secondCtrlC
+        ? 'a second Ctrl+C in a terminal, with a tool that ignores it'
+        : 'SIGTERM after a SIGINT to the devserver alone in a terminal'
+    const run = await start(name, {
+        toolIgnoresSignal: secondCtrlC,
+        inTerminal: true,
+    })
+    process.kill(secondCtrlC ? -run.group : run.group, 'SIGINT')
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    if (!isRunning(run.group)) {
+        fail(`${name}: the devserver exited without waiting for the tool`)
+    }
+    if (secondCtrlC) {
+        process.kill(-run.group, 'SIGINT')
+    } else {
+        process.kill(run.group, 'SIGTERM')
+    }
+    const seen = await finish(run, 'SIGINT')
+    if (!secondCtrlC && JSON.stringify(seen.map((s) => s.signal)) !== '["SIGTERM"]') {
+        fail(`${name}: expected the tool to get SIGTERM once, got ${JSON.stringify(seen)}`)
+    }
+}
+
 async function toolDiesBy(signal) {
     const name = `the tool killed by ${signal}`
     const run = await start(name)
@@ -235,3 +263,5 @@ await stopWith('SIGTERM', { twice: true })
 await stopWith('SIGTERM', { toolIgnoresSignal: true })
 await toolDiesBy('SIGKILL')
 await ctrlCInTerminal()
+await laterSignalInTerminal({ secondCtrlC: false })
+await laterSignalInTerminal({ secondCtrlC: true })

@@ -296,12 +296,16 @@ let toolProcess;
 // Removes the sandbox; set by onProcessEnd.
 let cleanUp = () => {};
 
-// After SIGTERM, SIGHUP, or a SIGINT that is not a Ctrl+C in a terminal, how
-// long the tool gets to exit on its own before the devserver passes the signal
-// on (a supervisor such as ibazel signals the whole process group, so the tool
-// usually has it already), and how long before the tool is killed.
+// Once a stop is bounded (see onProcessEnd), how long the tool gets to exit on
+// its own before the devserver passes the signal on (a supervisor such as
+// ibazel signals the whole process group, so the tool usually has it already),
+// and how long before the tool is killed.
 const TOOL_SIGNAL_DELAY_MS = 1000;
 const TOOL_STOP_GRACE_MS = 5000;
+
+// A SIGINT this long after the Ctrl+C that started a stop is the user's (or
+// another process's), not a launcher passing that Ctrl+C on.
+const REPEAT_SIGINT_MS = 500;
 
 // Ensure that a directory exists. If it has not been previously created or does not exist then it
 // creates the directory, first recursively ensuring that its parent directory exists. Intentionally
@@ -1287,24 +1291,38 @@ function onProcessEnd(callback) {
     // SIGTERM, and closing the terminal sends SIGHUP. Node exits on SIGTERM and
     // SIGHUP without emitting 'exit', and a listener keeps it running on any of
     // them, so stop the tool first (it runs inside the sandbox), then clean up and
-    // end the way the signal would have. A repeat is ignored: a launcher that runs
-    // node as a child passes on the signal a supervisor already sent the whole
-    // process group, and the tool gets a second Ctrl+C from the terminal itself.
-    let stopping = false;
+    // end the way the signal would have.
+    //
+    // Ctrl+C in a terminal reaches the tool too, so the devserver leaves its
+    // shutdown to it, however long that takes: many tools take a second Ctrl+C
+    // as "exit now", and the user can press it. Any later signal (a SIGINT only
+    // after REPEAT_SIGINT_MS, since a launcher that runs node as a child passes
+    // on the terminal's own Ctrl+C a moment later) bounds that wait, as when the
+    // SIGINT reached the devserver alone. Otherwise a repeat is ignored: such a
+    // launcher also passes on a signal a supervisor already sent the whole
+    // process group.
+    let stop;
+    let stoppedAt;
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         process.on(signal, () => {
-            if (stopping) {
-                return
+            if (!stop) {
+                stoppedAt = Date.now();
+                stop = stopTool();
+                const fromTerminal =
+                    signal === 'SIGINT' && process.stdin.isTTY;
+                if (!fromTerminal) {
+                    stop.bound(signal);
+                }
+                stop.done.then(() => {
+                    callback();
+                    reraise(signal);
+                });
+            } else if (
+                signal !== 'SIGINT' ||
+                Date.now() - stoppedAt >= REPEAT_SIGINT_MS
+            ) {
+                stop.bound(signal);
             }
-            stopping = true;
-            // Ctrl+C in a terminal reaches the tool too. Leave its shutdown to
-            // it, however long that takes: many tools take a second Ctrl+C as
-            // "exit now", and the user can press it.
-            const fromTerminal = signal === 'SIGINT' && process.stdin.isTTY;
-            stopTool(signal, !fromTerminal).then(() => {
-                callback();
-                reraise(signal);
-            });
         });
     }
 
@@ -1333,34 +1351,40 @@ function killTool(signal) {
     }
 }
 
-// Resolve once the tool has exited. With `bounded`, pass `signal` on to it if
-// it is still running after TOOL_SIGNAL_DELAY_MS, and kill it after
+// Waits for the tool to exit. `done` resolves once it has; `bound(signal)`
+// limits the wait, the first time it is called: it passes `signal` on to the
+// tool if it is still running after TOOL_SIGNAL_DELAY_MS, and kills it after
 // TOOL_STOP_GRACE_MS. Only the tool's own process is signalled: if it is a
 // launcher that runs the program as its child (the hermetic launcher on Node
 // before 22.15, or a script that does not exec), the program gets the signal
 // only if the launcher passes it on, and the kill does not reach it.
-function stopTool(signal, bounded) {
+function stopTool() {
     const tool = toolProcess;
     if (!tool || tool.exitCode !== null || tool.signalCode !== null) {
-        return Promise.resolve()
+        return { done: Promise.resolve(), bound: () => {} }
     }
-    return new Promise((resolve) => {
-        if (!bounded) {
-            tool.once('exit', resolve);
+    const timers = [];
+    let resolveDone;
+    const done = new Promise((resolve) => (resolveDone = resolve));
+    tool.once('exit', () => {
+        timers.forEach(clearTimeout);
+        resolveDone();
+    });
+    let bounded = false;
+    function bound(signal) {
+        if (bounded || tool.exitCode !== null || tool.signalCode !== null) {
             return
         }
-        const timers = [
+        bounded = true;
+        timers.push(
             setTimeout(() => killTool(signal), TOOL_SIGNAL_DELAY_MS),
             setTimeout(() => killTool('SIGKILL'), TOOL_STOP_GRACE_MS),
             // An exit that never comes, even after SIGKILL, must not hold the
             // devserver open.
-            setTimeout(resolve, TOOL_STOP_GRACE_MS + 1000),
-        ];
-        tool.once('exit', () => {
-            timers.forEach(clearTimeout);
-            resolve();
-        });
-    })
+            setTimeout(resolveDone, TOOL_STOP_GRACE_MS + 1000)
+        );
+    }
+    return { done, bound }
 }
 
 export { applyConfig, friendlyFileSize, ibazelBuildCompleted, is1pPackageStoreDep, isNodeModulePath, isUnderNodeModules, sandboxParentDir, sandboxRelativeChdir, watchProtocolCycle };
