@@ -4,7 +4,8 @@
 // sent to its whole process group as a terminal or ibazel does (the tool must
 // get it once, not twice), and with a tool that does not exit on the signal.
 // Also checks that when the tool dies by a signal on its own, the devserver
-// removes its sandbox and ends by that signal.
+// removes its sandbox and ends by that signal, and that Ctrl+C in a terminal
+// leaves a slow tool to finish its own shutdown.
 import * as child_process from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -16,14 +17,14 @@ const devserver = path.join(
     'js/private/test/js_run_devserver/signal_cleanup_devserver_/signal_cleanup_devserver'
 )
 
-// The devserver under test. It leads its own process group, which its tool
-// shares, so the test can stop whatever is left of both however it ends.
-let running
+// The process groups of the devserver under test and its tool, so the test can
+// stop whatever is left of them however it ends.
+let runningGroups = []
 
 function stopRunning() {
-    if (running) {
+    for (const group of runningGroups) {
         try {
-            process.kill(-running.pid, 'SIGKILL')
+            process.kill(-group, 'SIGKILL')
         } catch (_) {
             // Already gone.
         }
@@ -59,8 +60,22 @@ async function waitFor(what, timeoutMs, check) {
     fail(`timed out after ${timeoutMs}ms waiting for ${what}`)
 }
 
+function processGroupOf(pid) {
+    return Number(
+        child_process
+            .execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)])
+            .toString()
+            .trim()
+    )
+}
+
 // Starts a devserver and waits for its tool. Returns what the checks need.
-async function start(name, { toolIgnoresSignal = false } = {}) {
+// With `inTerminal`, the devserver runs in a terminal of its own, made by
+// script(1), and leads that terminal's foreground process group.
+async function start(
+    name,
+    { toolIgnoresSignal = false, toolShutdownMs, inTerminal = false } = {}
+) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'signal_cleanup-'))
     const sandboxParent = path.join(dir, 'sandboxes')
     const readyFile = path.join(dir, 'ready.json')
@@ -78,13 +93,22 @@ async function start(name, { toolIgnoresSignal = false } = {}) {
     if (toolIgnoresSignal) {
         env.SIGNAL_CLEANUP_IGNORE_SIGNALS = '1'
     }
+    if (toolShutdownMs !== undefined) {
+        env.SIGNAL_CLEANUP_SHUTDOWN_MS = String(toolShutdownMs)
+    }
 
-    const proc = child_process.spawn(devserver, [], {
+    const [command, args] = !inTerminal
+        ? [devserver, []]
+        : os.platform() === 'darwin'
+          ? ['script', ['-q', '/dev/null', devserver]]
+          : ['script', ['-q', '-e', '-c', devserver, '/dev/null']]
+    const proc = child_process.spawn(command, args, {
         detached: true,
         env,
-        stdio: ['pipe', 'inherit', 'inherit'],
+        // script(1) fails on a stdin that is a socket, as a pipe from node is.
+        stdio: [inTerminal ? 'ignore' : 'pipe', 'inherit', 'inherit'],
     })
-    running = proc
+    runningGroups = [proc.pid]
     const run = { name, dir, sandboxParent, readyFile, proc, status: null }
     proc.on('exit', (code, sig) => (run.status = { code, sig }))
 
@@ -95,6 +119,8 @@ async function start(name, { toolIgnoresSignal = false } = {}) {
         return fs.existsSync(readyFile)
     })
     run.tool = JSON.parse(fs.readFileSync(readyFile, 'utf-8')).pid
+    run.group = processGroupOf(run.tool)
+    runningGroups.push(run.group)
     if (fs.readdirSync(sandboxParent).length !== 1) {
         fail(`${name}: expected one sandbox in ${sandboxParent}`)
     }
@@ -105,8 +131,12 @@ async function start(name, { toolIgnoresSignal = false } = {}) {
 // sandbox and no tool. Returns the signals the tool recorded.
 async function finish(run, signal) {
     await waitFor(`${run.name}: the devserver to exit`, 20000, () => !!run.status)
-    if (run.status.sig !== signal) {
+    // In a terminal, script(1) reports the devserver's end its own way.
+    if (run.proc.spawnargs[0] !== 'script' && run.status.sig !== signal) {
         fail(`${run.name}: expected the devserver to end by ${signal}, got ${JSON.stringify(run.status)}`)
+    }
+    if (isRunning(run.group)) {
+        fail(`${run.name}: the devserver is still running`)
     }
     const left = fs.readdirSync(run.sandboxParent)
     if (left.length !== 0) {
@@ -123,7 +153,7 @@ async function finish(run, signal) {
               .split('\n')
               .map((line) => JSON.parse(line))
         : []
-    running = undefined
+    runningGroups = []
     fs.rmSync(run.dir, { force: true, recursive: true })
     return seen
 }
@@ -166,6 +196,28 @@ async function stopWith(
     }
 }
 
+// Ctrl+C in a terminal reaches the devserver's whole process group, the tool
+// included. A tool that takes longer than TOOL_SIGNAL_DELAY_MS to shut down
+// must not get a second SIGINT, which many tools take as "exit now".
+async function ctrlCInTerminal() {
+    const name = 'Ctrl+C in a terminal'
+    const toolShutdownMs = 2000
+    const run = await start(name, { toolShutdownMs, inTerminal: true })
+    const signalled = Date.now()
+    process.kill(-run.group, 'SIGINT')
+    const seen = await finish(run, 'SIGINT')
+    const took = Date.now() - signalled
+    if (seen.length !== 1 || seen[0].signal !== 'SIGINT') {
+        fail(`${name}: expected the tool to get SIGINT once, got ${JSON.stringify(seen)}`)
+    }
+    if (!seen[0].sandboxPresent) {
+        fail(`${name}: the sandbox was removed before the tool was stopped`)
+    }
+    if (took < toolShutdownMs) {
+        fail(`${name}: exited after ${took}ms, before the tool finished`)
+    }
+}
+
 async function toolDiesBy(signal) {
     const name = `the tool killed by ${signal}`
     const run = await start(name)
@@ -182,3 +234,4 @@ await stopWith('SIGHUP', { toGroup: true })
 await stopWith('SIGTERM', { twice: true })
 await stopWith('SIGTERM', { toolIgnoresSignal: true })
 await toolDiesBy('SIGKILL')
+await ctrlCInTerminal()

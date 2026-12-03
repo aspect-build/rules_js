@@ -155,8 +155,8 @@ js_run_devserver(
     tool = ":signal_cleanup_tool",
 )
 
-# Checks that a SIGTERM or SIGHUP to the devserver removes its sandbox and stops
-# its tool.
+# Checks that SIGINT, SIGTERM or SIGHUP stops the devserver's tool, removes its
+# sandbox and ends the devserver, and that the devserver ends when its tool does.
 js_test(
     name = "signal_cleanup_test",
     data = [":signal_cleanup_devserver"],
