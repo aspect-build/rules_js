@@ -44,8 +44,15 @@ let sandboxPackageStore = false
 // The tool's child process, stopped with the devserver on SIGTERM or SIGHUP.
 let toolProcess
 
-// How long the tool gets to exit on SIGTERM or SIGHUP before it is killed.
-const TOOL_STOP_GRACE_MS = 3000
+// Removes the sandbox; set by onProcessEnd.
+let cleanUp = () => {}
+
+// After SIGTERM or SIGHUP, how long the tool gets to exit on its own before the
+// devserver passes the signal on (a supervisor such as ibazel signals the whole
+// process group, so the tool usually has it already), and how long before the
+// tool is killed.
+const TOOL_SIGNAL_DELAY_MS = 1000
+const TOOL_STOP_GRACE_MS = 5000
 
 // Ensure that a directory exists. If it has not been previously created or does not exist then it
 // creates the directory, first recursively ensuring that its parent directory exists. Intentionally
@@ -685,9 +692,9 @@ async function main(args, sandbox, config) {
         }
     }
 
-    let exitCode
+    let exit
     if (process.env.ABAZEL_WATCH_SOCKET_FILE) {
-        exitCode = await runWatchProtocol(
+        exit = await runWatchProtocol(
             config,
             entriesPath,
             sandbox,
@@ -697,7 +704,7 @@ async function main(args, sandbox, config) {
             env
         )
     } else {
-        exitCode = await runIBazelProtocol(
+        exit = await runIBazelProtocol(
             config,
             entriesPath,
             sandbox,
@@ -708,8 +715,13 @@ async function main(args, sandbox, config) {
         )
     }
 
-    console.error(`child tool process exited with code ${exitCode}`)
-    process.exit(exitCode)
+    if (exit.signal) {
+        console.error(`child tool process was killed by ${exit.signal}`)
+        cleanUp()
+        reraise(exit.signal)
+    }
+    console.error(`child tool process exited with code ${exit.code}`)
+    process.exit(exit.code)
 }
 
 async function runIBazelProtocol(
@@ -755,7 +767,7 @@ async function runIBazelProtocol(
         })
         toolProcess = proc
 
-        proc.on('close', resolve)
+        proc.on('close', (code, signal) => resolve({ code, signal }))
 
         // Process stdin data in order using a promise chain.
         let syncing = Promise.resolve()
@@ -872,7 +884,7 @@ async function runWatchProtocol(
             stdio: 'inherit',
         })
         toolProcess = proc
-        proc.on('close', resolve)
+        proc.on('close', (code, signal) => resolve({ code, signal }))
     })
 
     // Run until either the child process exits or the watch protocol connection is closed.
@@ -1020,6 +1032,8 @@ function removeSandbox(sandbox) {
 }
 
 function onProcessEnd(callback) {
+    cleanUp = callback
+
     // node process exit
     process.on('exit', callback)
 
@@ -1028,8 +1042,10 @@ function onProcessEnd(callback) {
 
     // A supervisor such as ibazel stops the devserver with SIGTERM, and closing
     // the terminal sends SIGHUP. Node exits on these without emitting 'exit', so
-    // stop the tool first (it runs inside the sandbox), then clean up and exit
-    // with the conventional 128 + signal code.
+    // stop the tool first (it runs inside the sandbox), then clean up and end the
+    // way the signal would have. A repeat is ignored: a launcher that runs node as
+    // a child passes on the signal a supervisor already sent the whole process
+    // group, and the stop is bounded anyway.
     let stopping = false
     for (const signal of ['SIGTERM', 'SIGHUP']) {
         process.on(signal, () => {
@@ -1039,7 +1055,7 @@ function onProcessEnd(callback) {
             stopping = true
             stopTool(signal).then(() => {
                 callback()
-                process.exit(128 + os.constants.signals[signal])
+                reraise(signal)
             })
         })
     }
@@ -1047,23 +1063,47 @@ function onProcessEnd(callback) {
     // Do not invoke on uncaught exception or errors to allow inspecting the sandbox
 }
 
-// Pass `signal` on to the tool and resolve once it has exited, killing it if it
-// is still running after TOOL_STOP_GRACE_MS.
+// Ends this process the way `signal` would have, so that callers see a
+// signal-terminated process, as `forwardSignals` in node-bootstrap/util.cjs does.
+function reraise(signal) {
+    // With no listener left, node restores the signal's default disposition.
+    process.removeAllListeners(signal)
+    try {
+        process.kill(process.pid, signal)
+    } catch {
+        // The platform cannot raise it (Windows).
+    }
+    // Only reached if the signal was not fatal.
+    process.exit(128 + (os.constants.signals[signal] ?? 0))
+}
+
+function killTool(signal) {
+    try {
+        toolProcess?.kill(signal)
+    } catch {
+        // The tool already exited, or the platform cannot send the signal
+        // (SIGHUP on Windows).
+    }
+}
+
+// Resolve once the tool has exited: pass `signal` on to it if it is still
+// running after TOOL_SIGNAL_DELAY_MS, and kill it after TOOL_STOP_GRACE_MS.
 function stopTool(signal) {
     const tool = toolProcess
     if (!tool || tool.exitCode !== null || tool.signalCode !== null) {
         return Promise.resolve()
     }
     return new Promise((resolve) => {
-        const kill = setTimeout(() => tool.kill('SIGKILL'), TOOL_STOP_GRACE_MS)
-        // An exit that never comes, even after SIGKILL, must not hold the
-        // devserver open.
-        const giveUp = setTimeout(resolve, TOOL_STOP_GRACE_MS + 1000)
+        const timers = [
+            setTimeout(() => killTool(signal), TOOL_SIGNAL_DELAY_MS),
+            setTimeout(() => killTool('SIGKILL'), TOOL_STOP_GRACE_MS),
+            // An exit that never comes, even after SIGKILL, must not hold the
+            // devserver open.
+            setTimeout(resolve, TOOL_STOP_GRACE_MS + 1000),
+        ]
         tool.once('exit', () => {
-            clearTimeout(kill)
-            clearTimeout(giveUp)
+            timers.forEach(clearTimeout)
             resolve()
         })
-        tool.kill(signal)
     })
 }

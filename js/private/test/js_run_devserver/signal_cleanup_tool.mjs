@@ -1,27 +1,34 @@
 // The tool of signal_cleanup_devserver: reports its pid, then runs until it is
-// stopped. When the devserver passes SIGTERM or SIGHUP on, it records whether its
-// working directory, which is inside the devserver's sandbox, still exists, then
-// exits, or keeps running when SIGNAL_CLEANUP_IGNORE_SIGNALS is set.
+// stopped. It records each SIGTERM or SIGHUP it gets, with whether its working
+// directory, which is inside the devserver's sandbox, still exists. Like a
+// server closing its connections, it takes a moment to shut down after the
+// first one, then ends by that signal; with SIGNAL_CLEANUP_IGNORE_SIGNALS set it
+// keeps running.
 import * as fs from 'node:fs'
 
 const readyFile = process.env.SIGNAL_CLEANUP_READY_FILE
 const cwd = process.cwd()
-
-function writeAtomically(file, data) {
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(data))
-    fs.renameSync(`${file}.tmp`, file)
-}
+const SHUTDOWN_MS = 300
+let stopping = false
 
 for (const signal of ['SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {
-        writeAtomically(`${readyFile}.${signal}`, {
-            sandboxPresent: fs.existsSync(cwd),
-        })
-        if (!process.env.SIGNAL_CLEANUP_IGNORE_SIGNALS) {
-            process.exit(0)
+        fs.appendFileSync(
+            `${readyFile}.signals`,
+            JSON.stringify({ signal, sandboxPresent: fs.existsSync(cwd) }) +
+                '\n'
+        )
+        if (stopping || process.env.SIGNAL_CLEANUP_IGNORE_SIGNALS) {
+            return
         }
+        stopping = true
+        setTimeout(() => {
+            process.removeAllListeners(signal)
+            process.kill(process.pid, signal)
+        }, SHUTDOWN_MS)
     })
 }
 
-writeAtomically(readyFile, { pid: process.pid })
+fs.writeFileSync(`${readyFile}.tmp`, JSON.stringify({ pid: process.pid }))
+fs.renameSync(`${readyFile}.tmp`, readyFile)
 setInterval(() => {}, 1000)

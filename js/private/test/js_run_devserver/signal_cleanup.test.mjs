@@ -1,8 +1,8 @@
-// Checks that js_run_devserver stops its tool, removes its sandbox and exits
-// with 128 + the signal when it is sent SIGTERM (a supervisor such as ibazel
-// stopping it) or SIGHUP (the terminal closing), including when the tool does
-// not exit on the signal. Only the devserver gets the signal, not its process
-// group.
+// Checks that js_run_devserver stops its tool, removes its sandbox and ends by
+// the signal when it is sent SIGTERM (a supervisor stopping it) or SIGHUP (the
+// terminal closing): sent to the devserver alone, sent to its whole process
+// group as ibazel does (the tool must get it once, not twice), and with a tool
+// that does not exit on the signal.
 import * as child_process from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -14,8 +14,8 @@ const devserver = path.join(
     'js/private/test/js_run_devserver/signal_cleanup_devserver_/signal_cleanup_devserver'
 )
 
-// The devserver under test. It leads its own process group, so a failed check
-// can stop it and its tool together.
+// The devserver under test. It leads its own process group, which its tool
+// shares, so the test can stop whatever is left of both however it ends.
 let running
 
 function fail(message) {
@@ -24,7 +24,7 @@ function fail(message) {
 }
 
 process.on('exit', () => {
-    if (running && running.exitCode === null && running.signalCode === null) {
+    if (running) {
         try {
             process.kill(-running.pid, 'SIGKILL')
         } catch (_) {
@@ -53,11 +53,21 @@ async function waitFor(what, timeoutMs, check) {
     fail(`timed out after ${timeoutMs}ms waiting for ${what}`)
 }
 
-async function stopWith(signal, { toolIgnoresSignal = false } = {}) {
-    const name = `${signal}${toolIgnoresSignal ? ' (tool ignores it)' : ''}`
+async function stopWith(
+    signal,
+    { toGroup = false, toolIgnoresSignal = false } = {}
+) {
+    const name = [
+        signal,
+        toGroup ? 'to the process group' : 'to the devserver',
+        toolIgnoresSignal ? 'with a tool that ignores it' : '',
+    ]
+        .filter(Boolean)
+        .join(' ')
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'signal_cleanup-'))
     const sandboxParent = path.join(dir, 'sandboxes')
     const readyFile = path.join(dir, 'ready.json')
+    const signalsFile = `${readyFile}.signals`
 
     // The devserver runs as `bazel run` would start it, not as a child of this
     // test's js_binary launcher. Its runfiles are part of this test's.
@@ -80,34 +90,42 @@ async function stopWith(signal, { toolIgnoresSignal = false } = {}) {
     })
     running = proc
     let status
-    const exited = new Promise((resolve) =>
-        proc.on('exit', (code, sig) => resolve((status = { code, sig })))
-    )
+    proc.on('exit', (code, sig) => (status = { code, sig }))
 
-    await waitFor('the tool to start', 60000, () => {
+    await waitFor(`${name}: the tool to start`, 60000, () => {
         if (status) {
-            fail(`the devserver exited early with ${JSON.stringify(status)}`)
+            fail(`${name}: the devserver exited early with ${JSON.stringify(status)}`)
         }
         return fs.existsSync(readyFile)
     })
     const tool = JSON.parse(fs.readFileSync(readyFile, 'utf-8')).pid
     if (fs.readdirSync(sandboxParent).length !== 1) {
-        fail(`expected one sandbox in ${sandboxParent}`)
+        fail(`${name}: expected one sandbox in ${sandboxParent}`)
     }
 
     const signalled = Date.now()
-    proc.kill(signal)
-    const { code, sig } = await exited
+    if (toGroup) {
+        process.kill(-proc.pid, signal)
+    } else {
+        proc.kill(signal)
+    }
+    await waitFor(`${name}: the devserver to exit`, 20000, () => !!status)
     const took = Date.now() - signalled
-    const want = 128 + os.constants.signals[signal]
-    if (code !== want) {
-        fail(`${name}: expected exit code ${want}, got ${code} (signal ${sig})`)
+
+    if (status.sig !== signal) {
+        fail(`${name}: expected the devserver to end by ${signal}, got ${JSON.stringify(status)}`)
     }
-    const seen = `${readyFile}.${signal}`
-    if (!fs.existsSync(seen)) {
-        fail(`${name}: the tool was not passed the signal`)
+    const seen = fs.existsSync(signalsFile)
+        ? fs
+              .readFileSync(signalsFile, 'utf-8')
+              .trim()
+              .split('\n')
+              .map((line) => JSON.parse(line))
+        : []
+    if (seen.length !== 1 || seen[0].signal !== signal) {
+        fail(`${name}: expected the tool to get ${signal} once, got ${JSON.stringify(seen)}`)
     }
-    if (!JSON.parse(fs.readFileSync(seen, 'utf-8')).sandboxPresent) {
+    if (!seen[0].sandboxPresent) {
         fail(`${name}: the sandbox was removed before the tool was stopped`)
     }
     const left = fs.readdirSync(sandboxParent)
@@ -117,7 +135,7 @@ async function stopWith(signal, { toolIgnoresSignal = false } = {}) {
     if (isRunning(tool)) {
         fail(`${name}: the tool is still running after the devserver exited`)
     }
-    if (toolIgnoresSignal && took < 2000) {
+    if (toolIgnoresSignal && took < 4000) {
         fail(`${name}: exited after ${took}ms, without waiting for the tool`)
     }
     running = undefined
@@ -126,4 +144,6 @@ async function stopWith(signal, { toolIgnoresSignal = false } = {}) {
 
 await stopWith('SIGTERM')
 await stopWith('SIGHUP')
+await stopWith('SIGTERM', { toGroup: true })
+await stopWith('SIGHUP', { toGroup: true })
 await stopWith('SIGTERM', { toolIgnoresSignal: true })
