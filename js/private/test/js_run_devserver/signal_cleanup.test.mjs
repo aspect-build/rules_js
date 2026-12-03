@@ -61,10 +61,10 @@ async function waitFor(what, timeoutMs, check) {
     fail(`timed out after ${timeoutMs}ms waiting for ${what}`)
 }
 
-function processGroupOf(pid) {
+function psField(field, pid) {
     return Number(
         child_process
-            .execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)])
+            .execFileSync('ps', ['-o', `${field}=`, '-p', String(pid)])
             .toString()
             .trim()
     )
@@ -120,7 +120,10 @@ async function start(
         return fs.existsSync(readyFile)
     })
     run.tool = JSON.parse(fs.readFileSync(readyFile, 'utf-8')).pid
-    run.group = processGroupOf(run.tool)
+    run.group = psField('pgid', run.tool)
+    // The tool's parent. In a terminal it can differ from the group leader:
+    // Linux's script(1) runs the command through a shell.
+    run.devserver = psField('ppid', run.tool)
     runningGroups.push(run.group)
     if (fs.readdirSync(sandboxParent).length !== 1) {
         fail(`${name}: expected one sandbox in ${sandboxParent}`)
@@ -131,13 +134,14 @@ async function start(
 // Waits for the devserver to end and checks that it ended by `signal`, left no
 // sandbox and no tool. Returns the signals the tool recorded.
 async function finish(run, signal) {
-    await waitFor(`${run.name}: the devserver to exit`, 20000, () => !!run.status)
+    await waitFor(
+        `${run.name}: the devserver to exit`,
+        20000,
+        () => !!run.status && !isRunning(run.devserver)
+    )
     // In a terminal, script(1) reports the devserver's end its own way.
     if (run.proc.spawnargs[0] !== 'script' && run.status.sig !== signal) {
         fail(`${run.name}: expected the devserver to end by ${signal}, got ${JSON.stringify(run.status)}`)
-    }
-    if (isRunning(run.group)) {
-        fail(`${run.name}: the devserver is still running`)
     }
     const left = fs.readdirSync(run.sandboxParent)
     if (left.length !== 0) {
@@ -230,15 +234,15 @@ async function laterSignalInTerminal({ secondCtrlC }) {
         toolIgnoresSignal: secondCtrlC,
         inTerminal: true,
     })
-    process.kill(secondCtrlC ? -run.group : run.group, 'SIGINT')
+    process.kill(secondCtrlC ? -run.group : run.devserver, 'SIGINT')
     await new Promise((resolve) => setTimeout(resolve, 1000))
-    if (!isRunning(run.group)) {
+    if (!isRunning(run.devserver)) {
         fail(`${name}: the devserver exited without waiting for the tool`)
     }
     if (secondCtrlC) {
         process.kill(-run.group, 'SIGINT')
     } else {
-        process.kill(run.group, 'SIGTERM')
+        process.kill(run.devserver, 'SIGTERM')
     }
     const seen = (await finish(run, 'SIGINT')).map((s) => s.signal)
     // A tool that ignores SIGINT gets both Ctrl+Cs from the terminal and one
@@ -259,7 +263,7 @@ async function repeatedSigintInTerminal() {
     const run = await start(name, { toolShutdownMs, inTerminal: true })
     process.kill(-run.group, 'SIGINT')
     await new Promise((resolve) => setTimeout(resolve, 100))
-    process.kill(run.group, 'SIGINT')
+    process.kill(run.devserver, 'SIGINT')
     const seen = (await finish(run, 'SIGINT')).map((s) => s.signal)
     if (JSON.stringify(seen) !== '["SIGINT"]') {
         fail(`${name}: expected the tool to get SIGINT once, got ${JSON.stringify(seen)}`)
