@@ -289,6 +289,30 @@ const packageStoreSynced = new Map();
 // remain symlinks.
 let sandboxPackageStore = false;
 
+// The tool's child process, stopped with the devserver on SIGINT, SIGTERM or
+// SIGHUP.
+let toolProcess;
+
+// Removes the sandbox; set by onProcessEnd.
+let cleanUp = () => {};
+
+// Set once SIGINT, SIGTERM or SIGHUP starts a stop, which then ends the
+// devserver (see onProcessEnd).
+let stopping = false;
+
+// How long after the signal that starts a stop the devserver passes that signal
+// on to a tool still running (Ctrl+C in a terminal, or a supervisor such as
+// ibazel, signals the whole process group, so the tool has usually had it
+// already), kills the tool and its descendants, and stops waiting for them.
+const STOP_SIGNAL_DELAY_MS = 5000;
+const STOP_KILL_DELAY_MS = 10000;
+const STOP_GIVE_UP_MS = 11000;
+
+// Signals the devserver ends by when its tool does. For any other, such as a
+// crash's SIGSEGV or SIGABRT, it exits with 128 plus the signal's number: it
+// did not crash itself, and must not dump core.
+const RERAISED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'];
+
 // Ensure that a directory exists. If it has not been previously created or does not exist then it
 // creates the directory, first recursively ensuring that its parent directory exists. Intentionally
 // synchronous to avoid race conditions between async promises. If we use `await fs.promises.mkdir(p)`
@@ -927,9 +951,9 @@ async function main(args, sandbox, config) {
         }
     }
 
-    let exitCode;
+    let exit;
     if (process.env.ABAZEL_WATCH_SOCKET_FILE) {
-        exitCode = await runWatchProtocol(
+        exit = await runWatchProtocol(
             config,
             entriesPath,
             sandbox,
@@ -939,7 +963,7 @@ async function main(args, sandbox, config) {
             env
         );
     } else {
-        exitCode = await runIBazelProtocol(
+        exit = await runIBazelProtocol(
             config,
             entriesPath,
             sandbox,
@@ -950,8 +974,17 @@ async function main(args, sandbox, config) {
         );
     }
 
-    console.error(`child tool process exited with code ${exitCode}`);
-    process.exit(exitCode);
+    if (stopping) {
+        // The stop that a signal started ends the devserver once the tool's
+        // descendants are gone too.
+        return
+    }
+    if (exit.signal) {
+        console.error(`child tool process was killed by ${exit.signal}`);
+    } else {
+        console.error(`child tool process exited with code ${exit.code}`);
+    }
+    end(exit);
 }
 
 async function runIBazelProtocol(
@@ -995,8 +1028,9 @@ async function runIBazelProtocol(
             // latest files. This solves: https://github.com/aspect-build/rules_js/issues/1242
             stdio: ['pipe', 'inherit', 'inherit'],
         });
+        toolProcess = proc;
 
-        proc.on('close', resolve);
+        proc.on('close', (code, signal) => resolve({ code, signal }));
 
         // Process stdin data in order using a promise chain.
         let syncing = Promise.resolve();
@@ -1112,7 +1146,8 @@ async function runWatchProtocol(
 
             stdio: 'inherit',
         });
-        proc.on('close', resolve);
+        toolProcess = proc;
+        proc.on('close', (code, signal) => resolve({ code, signal }));
     });
 
     // Run until either the child process exits or the watch protocol connection is closed.
@@ -1257,13 +1292,191 @@ function removeSandbox(sandbox) {
 }
 
 function onProcessEnd(callback) {
+    cleanUp = callback;
+
     // node process exit
     process.on('exit', callback);
 
-    // ctrl+c event
-    process.on('SIGINT', callback);
+    // Ctrl+C sends SIGINT, a supervisor such as ibazel stops the devserver with
+    // SIGTERM, and closing the terminal sends SIGHUP. Node exits on SIGTERM and
+    // SIGHUP without emitting 'exit', and a listener keeps it running on any of
+    // them, so stop the tool first (it runs inside the sandbox), then clean up and
+    // end the way the signal would have. Every stop is bounded (see stopTool),
+    // so a later signal is ignored: a repeated Ctrl+C reaches the tool from the
+    // terminal, and a launcher that runs node as a child passes on a signal
+    // already sent to the whole process group.
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        process.on(signal, () => {
+            if (stopping) {
+                return
+            }
+            stopping = true;
+            const tool = toolProcess;
+            if (tool && hasExited(tool)) {
+                // The tool ended before the signal came, and the devserver had
+                // not ended with it yet.
+                end({ code: tool.exitCode, signal: tool.signalCode });
+                return
+            }
+            stopTool(tool, signal).then(() => end({ signal }));
+        });
+    }
 
     // Do not invoke on uncaught exception or errors to allow inspecting the sandbox
+}
+
+// Ends the devserver with `exit`, the tool's `{code, signal}`: removes the
+// sandbox, then ends by the signal (see RERAISED_SIGNALS) or exits with the code.
+function end({ code, signal }) {
+    cleanUp();
+    if (signal && RERAISED_SIGNALS.includes(signal)) {
+        reraise(signal);
+    }
+    process.exit(signal ? 128 + (os.constants.signals[signal] ?? 0) : code);
+}
+
+// Ends this process the way `signal` would have, so that callers see a
+// signal-terminated process, as `forwardSignals` in node-bootstrap/util.cjs does.
+function reraise(signal) {
+    // With no listener left, node restores the signal's default disposition.
+    process.removeAllListeners(signal);
+    try {
+        process.kill(process.pid, signal);
+    } catch {
+        // The platform cannot raise this signal (SIGHUP on Windows).
+    }
+    // Only reached if the signal was not fatal.
+    process.exit(128 + (os.constants.signals[signal] ?? 0));
+}
+
+function hasExited(proc) {
+    return proc.exitCode !== null || proc.signalCode !== null
+}
+
+function killTool(tool, signal) {
+    try {
+        tool.kill(signal);
+    } catch {
+        // The platform cannot send this signal (SIGHUP on Windows).
+    }
+}
+
+function sendSignal(pid, signal) {
+    try {
+        process.kill(pid, signal);
+    } catch {
+        // Gone already, or the platform cannot send this signal (SIGHUP on
+        // Windows).
+    }
+}
+
+function isRunning(pid) {
+    try {
+        process.kill(pid, 0);
+        return true
+    } catch (e) {
+        return e.code === 'EPERM'
+    }
+}
+
+// The processes running now, as a map from pid to `{ppid, started}`, where
+// `started` is the process's start time as ps(1) prints it. Empty on Windows
+// or if ps fails.
+function processTable() {
+    const table = new Map();
+    if (os.platform() === 'win32') {
+        return table
+    }
+    let out;
+    try {
+        out = child_process.execFileSync(
+            'ps',
+            ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'lstart='],
+            { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }
+        );
+    } catch {
+        return table
+    }
+    for (const line of out.toString().split('\n')) {
+        const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+        if (m) {
+            table.set(Number(m[1]), { ppid: Number(m[2]), started: m[3] });
+        }
+    }
+    return table
+}
+
+// The descendants of `pid` in `table` (see processTable), as a map from pid to
+// start time.
+function descendantsOf(pid, table) {
+    const children = new Map();
+    for (const [child, { ppid }] of table) {
+        if (!children.has(ppid)) {
+            children.set(ppid, []);
+        }
+        children.get(ppid).push(child);
+    }
+    const found = new Map();
+    const pending = [pid];
+    while (pending.length) {
+        for (const child of children.get(pending.pop()) || []) {
+            if (!found.has(child)) {
+                found.set(child, table.get(child).started);
+                pending.push(child);
+            }
+        }
+    }
+    return found
+}
+
+// Stops `tool` after the devserver got `signal`, and resolves once the tool and
+// its descendants are gone, or STOP_GIVE_UP_MS after the signal. A tool still
+// running STOP_SIGNAL_DELAY_MS after the signal gets it from the devserver,
+// once; STOP_KILL_DELAY_MS after the signal, the tool and its descendants are
+// killed.
+//
+// The tool shares the devserver's process group, so the group cannot be killed
+// without the devserver. Its descendants (the program a launcher or a wrapper
+// script runs as its child, and what that program starts) are found by parent
+// pid when the signal comes, before a launcher that exits leaves its children to
+// init, and again before the kill. A process is killed only if it still has the
+// start time it was found with, so a pid reused since is spared.
+async function stopTool(tool, signal) {
+    if (!tool) {
+        return
+    }
+    const descendants = descendantsOf(tool.pid, processTable());
+    const started = perf_hooks.performance.now();
+    const elapsed = () => perf_hooks.performance.now() - started;
+    let signalled = false;
+    let killed = false;
+    while (elapsed() < STOP_GIVE_UP_MS) {
+        if (hasExited(tool) && ![...descendants.keys()].some(isRunning)) {
+            return
+        }
+        if (!signalled && elapsed() >= STOP_SIGNAL_DELAY_MS) {
+            signalled = true;
+            if (!hasExited(tool)) {
+                killTool(tool, signal);
+            }
+        }
+        if (!killed && elapsed() >= STOP_KILL_DELAY_MS) {
+            killed = true;
+            const table = processTable();
+            if (!hasExited(tool)) {
+                for (const [pid, at] of descendantsOf(tool.pid, table)) {
+                    descendants.set(pid, at);
+                }
+                killTool(tool, 'SIGKILL');
+            }
+            for (const [pid, at] of descendants) {
+                if (table.get(pid)?.started === at) {
+                    sendSignal(pid, 'SIGKILL');
+                }
+            }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
 }
 
 export { applyConfig, friendlyFileSize, ibazelBuildCompleted, is1pPackageStoreDep, isNodeModulePath, isUnderNodeModules, sandboxParentDir, sandboxRelativeChdir, watchProtocolCycle };

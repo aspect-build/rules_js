@@ -1,6 +1,6 @@
 load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@npm//js/private/test/js_run_devserver:jasmine/package_json.bzl", jasmine_bin = "bin")
-load("@rules_js//js:defs.bzl", "js_test")
+load("@rules_js//js:defs.bzl", "js_binary", "js_run_devserver", "js_test")
 load(":js_run_devserver_test.bzl", "js_run_devserver_test")
 
 package(default_testonly = True)
@@ -143,4 +143,50 @@ js_test(
     env = {
         "__RULES_JS_UNIT_TEST__": "1",
     },
+)
+
+# signal_cleanup_test counts the signals the tool gets and takes the tool's
+# parent to be the devserver. On Node 22.15 and later, the launcher of each
+# replaces itself with node; before that it runs node as a child and passes on
+# every signal it gets, which gives the tool extra ones.
+_NODE22_TOOLCHAIN = select({
+    "@bazel_tools//src/conditions:darwin_arm64": "@node22_darwin_arm64//:node_toolchain",
+    "@bazel_tools//src/conditions:darwin_x86_64": "@node22_darwin_amd64//:node_toolchain",
+    "@bazel_tools//src/conditions:linux_aarch64": "@node22_linux_arm64//:node_toolchain",
+    "@bazel_tools//src/conditions:windows": "@node22_windows_amd64//:node_toolchain",
+    "//conditions:default": "@node22_linux_amd64//:node_toolchain",
+})
+
+js_binary(
+    name = "signal_cleanup_tool",
+    entry_point = "signal_cleanup_tool.mjs",
+    node_toolchain = _NODE22_TOOLCHAIN,
+)
+
+js_run_devserver(
+    name = "signal_cleanup_devserver",
+    node_toolchain = _NODE22_TOOLCHAIN,
+    tool = ":signal_cleanup_tool",
+)
+
+# Checks that SIGINT, SIGTERM or SIGHUP stops the devserver's tool and the
+# tool's descendants, removes its sandbox and ends the devserver, and that the
+# devserver ends when its tool does.
+js_test(
+    name = "signal_cleanup_test",
+    data = [":signal_cleanup_devserver"],
+    entry_point = "signal_cleanup.test.mjs",
+    tags = [
+        # devserver is meant to be `bazel run` locally.
+        # See https://github.com/aspect-build/rules_js/pull/1233
+        "no-remote-exec",
+        # The tool's execroot entry point is only there outside the sandbox, as
+        # under `bazel run`.
+        "no-sandbox",
+    ],
+    # POSIX signals.
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
 )
