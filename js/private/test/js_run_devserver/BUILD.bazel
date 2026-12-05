@@ -145,18 +145,33 @@ js_test(
     },
 )
 
+# signal_cleanup_test counts the signals the tool gets and takes the tool's
+# parent to be the devserver. On Node 22.15 and later, the launcher of each
+# replaces itself with node; before that it runs node as a child and passes on
+# every signal it gets, which gives the tool extra ones.
+_NODE22_TOOLCHAIN = select({
+    "@bazel_tools//src/conditions:darwin_arm64": "@node22_darwin_arm64//:node_toolchain",
+    "@bazel_tools//src/conditions:darwin_x86_64": "@node22_darwin_amd64//:node_toolchain",
+    "@bazel_tools//src/conditions:linux_aarch64": "@node22_linux_arm64//:node_toolchain",
+    "@bazel_tools//src/conditions:windows": "@node22_windows_amd64//:node_toolchain",
+    "//conditions:default": "@node22_linux_amd64//:node_toolchain",
+})
+
 js_binary(
     name = "signal_cleanup_tool",
     entry_point = "signal_cleanup_tool.mjs",
+    node_toolchain = _NODE22_TOOLCHAIN,
 )
 
 js_run_devserver(
     name = "signal_cleanup_devserver",
+    node_toolchain = _NODE22_TOOLCHAIN,
     tool = ":signal_cleanup_tool",
 )
 
-# Checks that SIGINT, SIGTERM or SIGHUP stops the devserver's tool, removes its
-# sandbox and ends the devserver, and that the devserver ends when its tool does.
+# Checks that SIGINT, SIGTERM or SIGHUP stops the devserver's tool and the
+# tool's descendants, removes its sandbox and ends the devserver, and that the
+# devserver ends when its tool does.
 js_test(
     name = "signal_cleanup_test",
     data = [":signal_cleanup_devserver"],

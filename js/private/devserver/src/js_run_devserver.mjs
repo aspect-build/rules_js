@@ -5,7 +5,6 @@ import * as os from 'node:os'
 import * as child_process from 'node:child_process'
 import * as crypto from 'node:crypto'
 import * as readline from 'node:readline'
-import * as tty from 'node:tty'
 
 import {
     AspectWatchProtocol,
@@ -49,16 +48,22 @@ let toolProcess
 // Removes the sandbox; set by onProcessEnd.
 let cleanUp = () => {}
 
-// Once a stop is bounded (see onProcessEnd), how long the tool gets to exit on
-// its own before the devserver passes the signal on (a supervisor such as
-// ibazel signals the whole process group, so the tool usually has it already),
-// and how long before the tool is killed.
-const TOOL_SIGNAL_DELAY_MS = 1000
-const TOOL_STOP_GRACE_MS = 5000
+// Set once SIGINT, SIGTERM or SIGHUP starts a stop, which then ends the
+// devserver (see onProcessEnd).
+let stopping = false
 
-// A SIGINT this long after the Ctrl+C that started a stop is the user's (or
-// another process's), not a launcher passing that Ctrl+C on.
-const REPEAT_SIGINT_MS = 500
+// How long after the signal that starts a stop the devserver passes that signal
+// on to a tool still running (Ctrl+C in a terminal, or a supervisor such as
+// ibazel, signals the whole process group, so the tool has usually had it
+// already), kills the tool and its descendants, and stops waiting for them.
+const STOP_SIGNAL_DELAY_MS = 5000
+const STOP_KILL_DELAY_MS = 10000
+const STOP_GIVE_UP_MS = 11000
+
+// Signals the devserver ends by when its tool does. For any other, such as a
+// crash's SIGSEGV or SIGABRT, it exits with 128 plus the signal's number: it
+// did not crash itself, and must not dump core.
+const RERAISED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL']
 
 // Ensure that a directory exists. If it has not been previously created or does not exist then it
 // creates the directory, first recursively ensuring that its parent directory exists. Intentionally
@@ -721,13 +726,17 @@ async function main(args, sandbox, config) {
         )
     }
 
+    if (stopping) {
+        // The stop that a signal started ends the devserver once the tool's
+        // descendants are gone too.
+        return
+    }
     if (exit.signal) {
         console.error(`child tool process was killed by ${exit.signal}`)
-        cleanUp()
-        reraise(exit.signal)
+    } else {
+        console.error(`child tool process exited with code ${exit.code}`)
     }
-    console.error(`child tool process exited with code ${exit.code}`)
-    process.exit(exit.code)
+    end(exit)
 }
 
 async function runIBazelProtocol(
@@ -1047,43 +1056,38 @@ function onProcessEnd(callback) {
     // SIGTERM, and closing the terminal sends SIGHUP. Node exits on SIGTERM and
     // SIGHUP without emitting 'exit', and a listener keeps it running on any of
     // them, so stop the tool first (it runs inside the sandbox), then clean up and
-    // end the way the signal would have.
-    //
-    // Ctrl+C in a terminal reaches the tool too, so the devserver leaves its
-    // shutdown to it, however long that takes: many tools take a second Ctrl+C
-    // as "exit now", and the user can press it. Any later signal (a SIGINT only
-    // after REPEAT_SIGINT_MS, since a launcher that runs node as a child passes
-    // on the terminal's own Ctrl+C a moment later) bounds that wait, as when the
-    // SIGINT reached the devserver alone. Once the stop is bounded, a repeat is
-    // ignored: such a launcher also passes on a signal a supervisor already sent
-    // the whole process group.
-    let stop
-    let stoppedAt
+    // end the way the signal would have. Every stop is bounded (see stopTool),
+    // so a later signal is ignored: a repeated Ctrl+C reaches the tool from the
+    // terminal, and a launcher that runs node as a child passes on a signal
+    // already sent to the whole process group.
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         process.on(signal, () => {
-            if (!stop) {
-                stoppedAt = perf_hooks.performance.now()
-                stop = stopTool()
-                // isatty, not process.stdin.isTTY, which would open stdin
-                // and could make a pipe the tool shares non-blocking.
-                const fromTerminal = signal === 'SIGINT' && tty.isatty(0)
-                if (!fromTerminal) {
-                    stop.bound(signal)
-                }
-                stop.done.then(() => {
-                    callback()
-                    reraise(signal)
-                })
-            } else if (
-                signal !== 'SIGINT' ||
-                perf_hooks.performance.now() - stoppedAt >= REPEAT_SIGINT_MS
-            ) {
-                stop.bound(signal)
+            if (stopping) {
+                return
             }
+            stopping = true
+            const tool = toolProcess
+            if (tool && hasExited(tool)) {
+                // The tool ended before the signal came, and the devserver had
+                // not ended with it yet.
+                end({ code: tool.exitCode, signal: tool.signalCode })
+                return
+            }
+            stopTool(tool, signal).then(() => end({ signal }))
         })
     }
 
     // Do not invoke on uncaught exception or errors to allow inspecting the sandbox
+}
+
+// Ends the devserver with `exit`, the tool's `{code, signal}`: removes the
+// sandbox, then ends by the signal (see RERAISED_SIGNALS) or exits with the code.
+function end({ code, signal }) {
+    cleanUp()
+    if (signal && RERAISED_SIGNALS.includes(signal)) {
+        reraise(signal)
+    }
+    process.exit(signal ? 128 + (os.constants.signals[signal] ?? 0) : code)
 }
 
 // Ends this process the way `signal` would have, so that callers see a
@@ -1100,46 +1104,132 @@ function reraise(signal) {
     process.exit(128 + (os.constants.signals[signal] ?? 0))
 }
 
-function killTool(signal) {
+function hasExited(proc) {
+    return proc.exitCode !== null || proc.signalCode !== null
+}
+
+function killTool(tool, signal) {
     try {
-        toolProcess?.kill(signal)
+        tool.kill(signal)
     } catch {
         // The platform cannot send this signal (SIGHUP on Windows).
     }
 }
 
-// Waits for the tool to exit. `done` resolves once it has; `bound(signal)`
-// limits the wait, the first time it is called: it passes `signal` on to the
-// tool if it is still running after TOOL_SIGNAL_DELAY_MS, and kills it after
-// TOOL_STOP_GRACE_MS. Only the tool's own process is signalled: if it is a
-// launcher that runs the program as its child (the hermetic launcher on Node
-// before 22.15, or a script that does not exec), the program gets the signal
-// only if the launcher passes it on, and the kill does not reach it.
-function stopTool() {
-    const tool = toolProcess
-    if (!tool || tool.exitCode !== null || tool.signalCode !== null) {
-        return { done: Promise.resolve(), bound: () => {} }
+function sendSignal(pid, signal) {
+    try {
+        process.kill(pid, signal)
+    } catch {
+        // Gone already, or the platform cannot send this signal (SIGHUP on
+        // Windows).
     }
-    const timers = []
-    let resolveDone
-    const done = new Promise((resolve) => (resolveDone = resolve))
-    tool.once('exit', () => {
-        timers.forEach(clearTimeout)
-        resolveDone()
-    })
-    let bounded = false
-    function bound(signal) {
-        if (bounded || tool.exitCode !== null || tool.signalCode !== null) {
+}
+
+function isRunning(pid) {
+    try {
+        process.kill(pid, 0)
+        return true
+    } catch (e) {
+        return e.code === 'EPERM'
+    }
+}
+
+// The processes running now, as a map from pid to `{ppid, started}`, where
+// `started` is the process's start time as ps(1) prints it. Empty on Windows
+// or if ps fails.
+function processTable() {
+    const table = new Map()
+    if (os.platform() === 'win32') {
+        return table
+    }
+    let out
+    try {
+        out = child_process.execFileSync(
+            'ps',
+            ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'lstart='],
+            { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }
+        )
+    } catch {
+        return table
+    }
+    for (const line of out.toString().split('\n')) {
+        const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)
+        if (m) {
+            table.set(Number(m[1]), { ppid: Number(m[2]), started: m[3] })
+        }
+    }
+    return table
+}
+
+// The descendants of `pid` in `table` (see processTable), as a map from pid to
+// start time.
+function descendantsOf(pid, table) {
+    const children = new Map()
+    for (const [child, { ppid }] of table) {
+        if (!children.has(ppid)) {
+            children.set(ppid, [])
+        }
+        children.get(ppid).push(child)
+    }
+    const found = new Map()
+    const pending = [pid]
+    while (pending.length) {
+        for (const child of children.get(pending.pop()) || []) {
+            if (!found.has(child)) {
+                found.set(child, table.get(child).started)
+                pending.push(child)
+            }
+        }
+    }
+    return found
+}
+
+// Stops `tool` after the devserver got `signal`, and resolves once the tool and
+// its descendants are gone, or STOP_GIVE_UP_MS after the signal. A tool still
+// running STOP_SIGNAL_DELAY_MS after the signal gets it from the devserver,
+// once; STOP_KILL_DELAY_MS after the signal, the tool and its descendants are
+// killed.
+//
+// The tool shares the devserver's process group, so the group cannot be killed
+// without the devserver. Its descendants (the program a launcher or a wrapper
+// script runs as its child, and what that program starts) are found by parent
+// pid when the signal comes, before a launcher that exits leaves its children to
+// init, and again before the kill. A process is killed only if it still has the
+// start time it was found with, so a pid reused since is spared.
+async function stopTool(tool, signal) {
+    if (!tool) {
+        return
+    }
+    const descendants = descendantsOf(tool.pid, processTable())
+    const started = perf_hooks.performance.now()
+    const elapsed = () => perf_hooks.performance.now() - started
+    let signalled = false
+    let killed = false
+    while (elapsed() < STOP_GIVE_UP_MS) {
+        if (hasExited(tool) && ![...descendants.keys()].some(isRunning)) {
             return
         }
-        bounded = true
-        timers.push(
-            setTimeout(() => killTool(signal), TOOL_SIGNAL_DELAY_MS),
-            setTimeout(() => killTool('SIGKILL'), TOOL_STOP_GRACE_MS),
-            // An exit that never comes, even after SIGKILL, must not hold the
-            // devserver open.
-            setTimeout(resolveDone, TOOL_STOP_GRACE_MS + 1000)
-        )
+        if (!signalled && elapsed() >= STOP_SIGNAL_DELAY_MS) {
+            signalled = true
+            if (!hasExited(tool)) {
+                killTool(tool, signal)
+            }
+        }
+        if (!killed && elapsed() >= STOP_KILL_DELAY_MS) {
+            killed = true
+            const table = processTable()
+            if (!hasExited(tool)) {
+                for (const [pid, at] of descendantsOf(tool.pid, table)) {
+                    descendants.set(pid, at)
+                }
+                killTool(tool, 'SIGKILL')
+            }
+            for (const [pid, at] of descendants) {
+                if (table.get(pid)?.started === at) {
+                    sendSignal(pid, 'SIGKILL')
+                }
+            }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    return { done, bound }
 }
