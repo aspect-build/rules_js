@@ -158,6 +158,11 @@ process.exit(result.status === null ? 1 : result.status)
         ),
     ]))
 
+    # Support bazel <v8.3 by returning None if repo_metadata is not defined
+    if hasattr(rctx, "repo_metadata") and rctx.attr.integrity and rctx.attr.exe_integrity[platform]:
+        return rctx.repo_metadata(reproducible = True)
+    return None
+
 _pnpm_exe_repository_rule = repository_rule(
     implementation = _pnpm_exe_repository_impl,
     attrs = {
