@@ -288,6 +288,9 @@ For more about how to use npm_translate_lock, read [pnpm and rules_js](/docs/pnp
 
             List of public hoist packages are additive when there are multiple matches for a package. More specific matches
             are appended to previous matches.
+
+            npm_translate_lock will fail if a key does not match any npm package in the lock file, for example after
+            the package was removed or changed version.
         """),
         "quiet": attr.bool(default = True, doc = "Set to False to print info logs and output stdout & stderr of pnpm lock update actions to the console."),
         "run_lifecycle_hooks": attr.bool(default = True, doc = """
