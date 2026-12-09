@@ -17,9 +17,12 @@ const collecting = startCollection()
 
 // Child node processes re-enter bootstrap.cjs with an inherited environment. Removing this
 // keeps them from loading this file, so only the root process reports, once every child
-// has exited and written its profile.
+// has exited and written its profile. A js_test run by another js_test gets
+// JS_BINARY__COVERAGE_REPORT again from its own launcher; JS_BINARY__COVERAGE_REPORTING
+// keeps it from loading this file too.
 const { JS_BINARY__COVERAGE_REPORT } = process.env
 delete process.env.JS_BINARY__COVERAGE_REPORT
+process.env.JS_BINARY__COVERAGE_REPORTING = '1'
 
 // Snapshot the environment and cwd now: the program under test may mutate either before it
 // exits, and the reporter must see what the launcher set up.
