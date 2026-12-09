@@ -47,6 +47,10 @@ Check the public_hoist_packages attribute for duplicates.
                 fail(msg)
 
 ################################################################################
+def _unused_public_hoist_keys(public_hoist_packages, used_keys):
+    return [key for key in public_hoist_packages.keys() if key not in used_keys]
+
+################################################################################
 def _gather_package_content_excludes(config, *names):
     """Gather exclude patterns and presets for a package.
 
@@ -513,6 +517,7 @@ def _get_npm_imports(state, replace_packages, attr, registries, npm_auth, exclud
         if label.repo_name == lock.repo_name
     }
     patches_used = []
+    public_hoist_used = []
     result = []
     for package_key, package_info in packages.items():
         name = package_info["name"]
@@ -598,7 +603,8 @@ ERROR: can not apply both `pnpm.patchedDependencies` and `npm_translate_lock(pat
         link_packages = package_importers.get(package_key, {})
 
         # check if this package should be hoisted via public_hoist_packages
-        public_hoist_packages, _ = _gather_values_from_matching_names(True, attr.public_hoist_packages, name, friendly_name, unfriendly_name)
+        public_hoist_packages, public_hoist_keys = _gather_values_from_matching_names(True, attr.public_hoist_packages, name, friendly_name, unfriendly_name)
+        public_hoist_used.extend(public_hoist_keys)
         for public_hoist_package in public_hoist_packages:
             if public_hoist_package not in link_packages:
                 link_packages[public_hoist_package] = [name]
@@ -706,6 +712,22 @@ Either remove this patch file if it is no longer needed or change its key to mat
                 repo = attr.name,
             )
             fail(msg)
+
+    # Check that all public_hoist_packages keys were used; a typo in a key or a dep changing version
+    # would otherwise silently leave the package un-hoisted.
+    unused_public_hoist_keys = _unused_public_hoist_keys(attr.public_hoist_packages, public_hoist_used)
+    if unused_public_hoist_keys:
+        msg = """
+
+ERROR: `public_hoist_packages` key(s) {keys} do not match any npm packages in `npm_translate_lock(name = "{repo}")`.
+
+Either remove the key(s) if no longer needed or change them to match an existing npm package, using the form "name" or "name@version".
+
+""".format(
+            keys = ", ".join(["`{}`".format(k) for k in unused_public_hoist_keys]),
+            repo = attr.name,
+        )
+        fail(msg)
 
     # check all links and fail if there are duplicates which can happen with public hoisting
     _check_for_conflicting_public_links(result, attr.public_hoist_packages)
@@ -890,4 +912,5 @@ helpers_testonly = struct(
     gather_package_content_excludes = _gather_package_content_excludes,
     is_absolute_path = _is_absolute_path,
     select_npm_auth = _select_npm_auth,
+    unused_public_hoist_keys = _unused_public_hoist_keys,
 )
