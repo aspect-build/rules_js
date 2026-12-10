@@ -90,6 +90,9 @@ js_binary(name = "sync", entry_point = "noop.js")
             "exports_files({})".format(starlark_codegen_utils.to_list_attr([
                 _DEFS_BZL_FILENAME,
             ])),
+            "",
+            "# The links code that defs.bzl loads, exported for tests that compare it with the __links repositories",
+            """exports_files(glob(["*{}.bzl"], allow_empty = True))""".format(utils.links_repo_suffix),
         ],
     }
 
