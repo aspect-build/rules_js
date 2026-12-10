@@ -49,6 +49,20 @@ _BZL_LIBRARY_TMPL = \
 _PACKAGE_JSON_BZL_FILENAME = "package_json.bzl"
 _RESOLVED_JSON_FILENAME = "resolved.json"
 
+def links_bzl_filename(repo_name):
+    """File in the hub repository that holds the links defs.bzl of an npm package.
+
+    `@npm//:defs.bzl` loads these files instead of `@<repo_name>__links//:defs.bzl`
+    so that loading it does not fetch one `__links` repository per npm package.
+
+    Args:
+        repo_name: the npm package repository name
+
+    Returns:
+        The file name, relative to the hub repository root
+    """
+    return "{}{}.bzl".format(repo_name, utils.links_repo_suffix)
+
 # buildifier: disable=function-docstring
 def generate_repository_files(attr, state, npm_imports):
     # empty line after bzl docstring since buildifier expects this if this file is vendored in
@@ -76,6 +90,9 @@ js_binary(name = "sync", entry_point = "noop.js")
             "exports_files({})".format(starlark_codegen_utils.to_list_attr([
                 _DEFS_BZL_FILENAME,
             ])),
+            "",
+            "# The links code that defs.bzl loads, exported for tests that compare it with the __links repositories",
+            """exports_files(glob(["*{}.bzl"], allow_empty = True))""".format(utils.links_repo_suffix),
         ],
     }
 
@@ -242,7 +259,7 @@ def npm_link_all_packages(name = "node_modules", imported_links = [], prod = Tru
 
     # Generate the store_bzl and associated links_* code for every npm package
     for (i, _import) in enumerate(npm_imports):
-        defs_bzl = "@%s%s//:defs.bzl" % (_import.repo_name, utils.links_repo_suffix)
+        defs_bzl = "//:" + links_bzl_filename(_import.repo_name)
         if _import.link_packages:
             defs_bzl_header.append(
                 """load("{defs_bzl}", link_{i} = "npm_link_imported_package_store_internal", store_{i} = "npm_imported_package_store_internal")""".format(

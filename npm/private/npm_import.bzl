@@ -71,7 +71,7 @@ def npm_imported_package_store_internal():
         lc_deps = {lc_deps},
         has_lifecycle_build_target = {has_lifecycle_build_target},
         has_transitive_closure = {has_transitive_closure},
-        npm_package_target = "{npm_package_target}",
+        npm_package_target = {npm_package_target},
         package_store_name = _PACKAGE_STORE_NAME,
         lifecycle_hooks_env = {lifecycle_hooks_env},
         lifecycle_hooks_execution_requirements = {lifecycle_hooks_execution_requirements},
@@ -724,7 +724,16 @@ def _mnemonic_for_bin(bin_name):
     bin_words = bin_name.split("_")
     return "".join([word.capitalize() for word in bin_words])
 
-def _npm_import_links_rule_impl(rctx):
+def npm_import_links_defs(attr, sources_pkg_target):
+    """Generates the defs.bzl that links an npm package.
+
+    Args:
+        attr: the npm_import_links_rule attributes, or a struct with the same fields
+        sources_pkg_target: Starlark expression for the `:pkg` target of the package sources repository
+
+    Returns:
+        The defs.bzl content
+    """
     ref_deps = {}
     lc_deps = {}
     deps = {}
@@ -734,11 +743,11 @@ def _npm_import_links_rule_impl(rctx):
     deps_oss = {}
     deps_cpus = {}
 
-    has_lifecycle_build_target = bool(rctx.attr.lifecycle_build_target)
-    has_transitive_closure = len(rctx.attr.transitive_closure) > 0
+    has_lifecycle_build_target = bool(attr.lifecycle_build_target)
+    has_transitive_closure = len(attr.transitive_closure) > 0
 
     # Construct the /ref for all deps to construct this package's /ref target
-    for (dep_name, dep_key) in rctx.attr.deps.items():
+    for (dep_name, dep_key) in attr.deps.items():
         dep_store_target = '":{package_store_root}/node_modules/{package_store_name}/ref"'.format(
             package_store_name = utils.package_store_name(dep_key),
             package_store_root = utils.package_store_root,
@@ -747,10 +756,10 @@ def _npm_import_links_rule_impl(rctx):
             ref_deps[dep_store_target] = []
         ref_deps[dep_store_target].append(dep_name)
 
-        dep_oss = rctx.attr.deps_oss.get(dep_key, None)
+        dep_oss = attr.deps_oss.get(dep_key, None)
         if dep_oss:
             deps_oss[dep_store_target] = dep_oss
-        dep_cpus = rctx.attr.deps_cpus.get(dep_key, None)
+        dep_cpus = attr.deps_cpus.get(dep_key, None)
         if dep_cpus:
             deps_cpus[dep_store_target] = dep_cpus
 
@@ -759,8 +768,8 @@ def _npm_import_links_rule_impl(rctx):
     if has_transitive_closure:
         # transitive_closure deps pattern is used for breaking circular dependencies
         # reference each transitive /pkg target instead of the full direct deps graph
-        for (dep_key, dep_names) in rctx.attr.transitive_closure.items():
-            if dep_key == rctx.attr.key:
+        for (dep_key, dep_names) in attr.transitive_closure.items():
+            if dep_key == attr.key:
                 # self-reference added later along with other self-references
                 self_ref_names = dep_names
                 continue
@@ -772,15 +781,15 @@ def _npm_import_links_rule_impl(rctx):
 
             deps[dep_store_target] = dep_names
 
-            dep_oss = rctx.attr.deps_oss.get(dep_key, None)
+            dep_oss = attr.deps_oss.get(dep_key, None)
             if dep_oss:
                 deps_oss[dep_store_target] = dep_oss
-            dep_cpus = rctx.attr.deps_cpus.get(dep_key, None)
+            dep_cpus = attr.deps_cpus.get(dep_key, None)
             if dep_cpus:
                 deps_cpus[dep_store_target] = dep_cpus
     else:
         # regular deps pattern; reference each direct dependency's main store target
-        for (dep_name, dep_key) in rctx.attr.deps.items():
+        for (dep_name, dep_key) in attr.deps.items():
             dep_store_target = '":{package_store_root}/node_modules/{package_store_name}"'.format(
                 package_store_name = utils.package_store_name(dep_key),
                 package_store_root = utils.package_store_root,
@@ -790,22 +799,22 @@ def _npm_import_links_rule_impl(rctx):
                 deps[dep_store_target] = []
             deps[dep_store_target].append(dep_name)
 
-            dep_oss = rctx.attr.deps_oss.get(dep_key, None)
+            dep_oss = attr.deps_oss.get(dep_key, None)
             if dep_oss:
                 deps_oss[dep_store_target] = dep_oss
-            dep_cpus = rctx.attr.deps_cpus.get(dep_key, None)
+            dep_cpus = attr.deps_cpus.get(dep_key, None)
             if dep_cpus:
                 deps_cpus[dep_store_target] = dep_cpus
 
     if has_lifecycle_build_target:
         # Lifecycle hooks require a self-reference. Use the regular package name if not named via transitive_closure.
-        self_ref_names = self_ref_names if self_ref_names else [rctx.attr.package]
+        self_ref_names = self_ref_names if self_ref_names else [attr.package]
 
         # special case for lifecycle transitive closure deps; do not depend on
         # the __pkg of this package as that will be the output directory
         # of the lifecycle action
         self_lc_dep_store_target = '":{package_store_root}/node_modules/{package_store_name}/pkg_pre_lc_lite"'.format(
-            package_store_name = utils.package_store_name(rctx.attr.key),
+            package_store_name = utils.package_store_name(attr.key),
             package_store_root = utils.package_store_root,
         )
         lc_deps = {self_lc_dep_store_target: self_ref_names} | deps
@@ -813,22 +822,17 @@ def _npm_import_links_rule_impl(rctx):
     if self_ref_names:
         # Self references in the main target to the /pkg target due to lifecycle hooks or transitive closures
         self_dep_store_target = '":{package_store_root}/node_modules/{package_store_name}/pkg"'.format(
-            package_store_name = utils.package_store_name(rctx.attr.key),
+            package_store_name = utils.package_store_name(attr.key),
             package_store_root = utils.package_store_root,
         )
         deps = {self_dep_store_target: self_ref_names} | deps
 
-    package_store_name = utils.package_store_name(rctx.attr.key)
+    package_store_name = utils.package_store_name(attr.key)
 
-    # strip _links post-fix to get the repository name of the npm sources
-    npm_import_sources_repo_name = rctx.name[:-len(utils.links_repo_suffix)]
-
-    if rctx.attr.replace_package:
-        npm_package_target = rctx.attr.replace_package
+    if attr.replace_package:
+        npm_package_target = '"{}"'.format(attr.replace_package)
     else:
-        npm_package_target = "@@{}//:pkg".format(
-            npm_import_sources_repo_name,
-        )
+        npm_package_target = sources_pkg_target
 
     # collapse alias lists to comma separated strings for each store target
     for dep in deps.keys():
@@ -839,7 +843,7 @@ def _npm_import_links_rule_impl(rctx):
         ref_deps[dep] = ",".join(ref_deps[dep])
 
     lifecycle_hooks_env = {}
-    for env in rctx.attr.lifecycle_hooks_env:
+    for env in attr.lifecycle_hooks_env:
         key_value = env.split("=", 1)
         if len(key_value) == 2:
             lifecycle_hooks_env[key_value[0]] = key_value[1]
@@ -848,12 +852,12 @@ def _npm_import_links_rule_impl(rctx):
             fail(msg)
 
     lifecycle_hooks_execution_requirements = {}
-    for ec in rctx.attr.lifecycle_hooks_execution_requirements:
+    for ec in attr.lifecycle_hooks_execution_requirements:
         lifecycle_hooks_execution_requirements[ec] = "1"
 
-    bins = starlark_codegen_utils.to_dict_attr(rctx.attr.bins, 2) if len(rctx.attr.bins) > 0 else "{}"
+    bins = starlark_codegen_utils.to_dict_attr(attr.bins, 2) if len(attr.bins) > 0 else "{}"
 
-    public_visibility = ("//visibility:public" in rctx.attr.package_visibility)
+    public_visibility = ("//visibility:public" in attr.package_visibility)
 
     npm_link_pkg_bzl_vars = dict(
         deps = _to_deps_attr(deps, deps_oss, deps_cpus),
@@ -863,18 +867,18 @@ def _npm_import_links_rule_impl(rctx):
         has_transitive_closure = has_transitive_closure,
         lifecycle_hooks_execution_requirements = starlark_codegen_utils.to_dict_attr(lifecycle_hooks_execution_requirements, 2),
         lifecycle_hooks_env = starlark_codegen_utils.to_dict_attr(lifecycle_hooks_env),
-        link_visibility = rctx.attr.package_visibility,
+        link_visibility = attr.package_visibility,
         public_visibility = str(public_visibility),
-        package_key = rctx.attr.key,
-        package = rctx.attr.package,
+        package_key = attr.key,
+        package = attr.package,
         ref_deps = _to_deps_attr(ref_deps, deps_oss, deps_cpus),
-        root_package = rctx.attr.root_package,
-        version = rctx.attr.version,
+        root_package = attr.root_package,
+        version = attr.version,
         package_store_name = package_store_name,
         bins = bins,
-        use_default_shell_env = rctx.attr.lifecycle_hooks_use_default_shell_env,
-        exclude_package_contents = starlark_codegen_utils.to_list_attr(rctx.attr.exclude_package_contents),
-        exclude_package_contents_presets = starlark_codegen_utils.to_list_attr(rctx.attr.exclude_package_contents_presets),
+        use_default_shell_env = attr.lifecycle_hooks_use_default_shell_env,
+        exclude_package_contents = starlark_codegen_utils.to_list_attr(attr.exclude_package_contents),
+        exclude_package_contents_presets = starlark_codegen_utils.to_list_attr(attr.exclude_package_contents_presets),
     )
 
     npm_link_package_bzl = [
@@ -887,9 +891,15 @@ def _npm_import_links_rule_impl(rctx):
         ]
     ]
 
-    generated_by_prefix = _make_generated_by_prefix(rctx.attr.key)
+    generated_by_prefix = _make_generated_by_prefix(attr.key)
 
-    rctx.file(_DEFS_BZL_FILENAME, generated_by_prefix + "\n" + "\n".join(npm_link_package_bzl))
+    return generated_by_prefix + "\n" + "\n".join(npm_link_package_bzl)
+
+def _npm_import_links_rule_impl(rctx):
+    # strip _links post-fix to get the repository name of the npm sources
+    npm_import_sources_repo_name = rctx.name[:-len(utils.links_repo_suffix)]
+
+    rctx.file(_DEFS_BZL_FILENAME, npm_import_links_defs(rctx.attr, '"@@{}//:pkg"'.format(npm_import_sources_repo_name)))
 
     rctx.file("BUILD.bazel", "exports_files(%s)" % starlark_codegen_utils.to_list_attr([_DEFS_BZL_FILENAME]))
 

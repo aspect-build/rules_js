@@ -58,6 +58,8 @@ write_source_files(
         "snapshots/circular_links_defs.bzl": "@npm__es5-ext__0.10.64__links//:defs.bzl",
         "snapshots/closure-compiler_links_defs.bzl": "@npm__google-closure-compiler__20251111.0.0__links//:defs.bzl",
         "snapshots/rollup_links_defs.bzl": "@npm__rollup__4.55.2__links//:defs.bzl",
+        "snapshots/circular_hub_links_defs.bzl": "@npm//:npm__es5-ext__0.10.64__links.bzl",
+        "snapshots/rollup_hub_links_defs.bzl": "@npm//:npm__rollup__4.55.2__links.bzl",
         "snapshots/package_json.bzl": "@npm__rollup__4.55.2//:package_json.bzl",
         "snapshots/package_json_with_dashes.bzl": "@npm__webpack-bundle-analyzer__4.5.0_bufferutil_4.0.8//:package_json.bzl",
     },
@@ -135,6 +137,37 @@ sh_test(
         "@nodejs_linux_arm64//:node_files",
     ],
     toolchains = ["@rules_nodejs//nodejs:current_node_runtime"],
+)
+
+# Loading @npm//:defs.bzl must not fetch a __links repository per npm package
+sh_test(
+    name = "npm_defs_loads_test",
+    srcs = ["npm_defs_loads_test.sh"],
+    args = ["$(rootpath @npm//:defs.bzl)"],
+    data = ["@npm//:defs.bzl"],
+)
+
+# The hub copies of the links code that @npm//:defs.bzl loads must not drift from the
+# __links repositories, which users can still load directly
+sh_test(
+    name = "hub_links_defs_test",
+    srcs = ["hub_links_defs_test.sh"],
+    args = [
+        "$(rootpath @npm//:npm__es5-ext__0.10.64__links.bzl)",
+        "$(rootpath @npm__es5-ext__0.10.64__links//:defs.bzl)",
+        "$(rootpath @npm//:npm__rollup__4.55.2__links.bzl)",
+        "$(rootpath @npm__rollup__4.55.2__links//:defs.bzl)",
+        "$(rootpath @npm//:npm__fsevents__2.3.3__links.bzl)",
+        "$(rootpath @npm__fsevents__2.3.3__links//:defs.bzl)",
+    ],
+    data = [
+        "@npm//:npm__es5-ext__0.10.64__links.bzl",
+        "@npm//:npm__fsevents__2.3.3__links.bzl",
+        "@npm//:npm__rollup__4.55.2__links.bzl",
+        "@npm__es5-ext__0.10.64__links//:defs.bzl",
+        "@npm__fsevents__2.3.3__links//:defs.bzl",
+        "@npm__rollup__4.55.2__links//:defs.bzl",
+    ],
 )
 
 js_test(
