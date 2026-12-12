@@ -394,7 +394,11 @@ def _package_store_prefix(repo_name, package):
         prefix = "../{}/{}".format(repo_name, prefix)
     return prefix
 
+def _extract_resource_set(_os_name, _inputs_size):
+    return {"cpu": 0.25, "memory": 32}
+
 utils = struct(
+    extract_resource_set = _extract_resource_set,
     sorted_map = _sorted_map,
     friendly_name = _friendly_name,
     link_to_importer = _link_to_importer,

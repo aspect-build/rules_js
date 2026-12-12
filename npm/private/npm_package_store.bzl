@@ -262,6 +262,7 @@ def _npm_package_store_impl(ctx):
                     mnemonic = "NpmPackageExtract",
                     progress_message = "Extracting npm package {}@{}".format(package, version),
                     execution_requirements = _EXTRACT_EXECUTION_REQUIREMENTS,
+                    resource_set = utils.extract_resource_set,
                     toolchain = Label("@tar.bzl//tar/toolchain:type"),
 
                     # Always override the locale to give better hermeticity.

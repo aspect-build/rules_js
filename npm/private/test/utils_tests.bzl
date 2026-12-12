@@ -234,6 +234,15 @@ def test_package_store_prefix(ctx):
 
     return unittest.end(env)
 
+# buildifier: disable=function-docstring
+def test_extract_resource_set(ctx):
+    env = unittest.begin(ctx)
+
+    # tar extraction of an npm package is single threaded and peaks near 17 MB
+    asserts.equals(env, {"cpu": 0.25, "memory": 32}, utils.extract_resource_set("linux", 1))
+
+    return unittest.end(env)
+
 t2_test = unittest.make(test_package_store_and_target_name)
 t3_test = unittest.make(test_friendly_name)
 t6_test = unittest.make(test_parse_package_name)
@@ -242,6 +251,7 @@ t8_test = unittest.make(test_npm_registry_url)
 t9_test = unittest.make(test_package_store_name_link_versions)
 t10_test = unittest.make(test_hex_to_base64)
 t11_test = unittest.make(test_package_store_prefix)
+t12_test = unittest.make(test_extract_resource_set)
 
 def utils_tests(name):
     unittest.suite(
@@ -254,4 +264,5 @@ def utils_tests(name):
         t9_test,
         t10_test,
         t11_test,
+        t12_test,
     )
