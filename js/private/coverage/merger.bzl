@@ -34,11 +34,14 @@ def _coverage_merger_impl(ctx):
     launcher = create_windows_native_launcher_script(ctx, bash_launcher) if is_windows else bash_launcher
 
     # The .bat launcher resolves the bash script through its own runfiles.
-    runfiles = [bash_launcher] if is_windows else []
+    runfiles = ctx.runfiles(files = [bash_launcher] if is_windows else [])
+    sh_toolchain = ctx.toolchains["@bazel_tools//tools/sh:toolchain_type"]
+    if is_windows and getattr(sh_toolchain, "shell", None):
+        runfiles = runfiles.merge(sh_toolchain.shell_runfiles)
 
     return DefaultInfo(
         executable = launcher,
-        runfiles = ctx.runfiles(files = runfiles),
+        runfiles = runfiles,
     )
 
 coverage_merger = rule(

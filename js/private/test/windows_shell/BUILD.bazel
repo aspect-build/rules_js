@@ -1,0 +1,53 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("//js:defs.bzl", "js_binary")
+load("//js/private/coverage:merger.bzl", "coverage_merger")
+load(":windows_shell_test.bzl", "shell_file_toolchain", "shell_runfiles_test")
+
+platform(
+    name = "windows_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:windows",
+    ],
+)
+
+write_file(
+    name = "fake_bash",
+    out = "fake_bash.exe",
+    content = [],
+)
+
+shell_file_toolchain(
+    name = "shell_file",
+    shell = ":fake_bash",
+)
+
+toolchain(
+    name = "shell_file_toolchain",
+    target_compatible_with = ["@platforms//os:windows"],
+    toolchain = ":shell_file",
+    toolchain_type = "@bazel_tools//tools/sh:toolchain_type",
+)
+
+js_binary(
+    name = "bin",
+    entry_point = "main.js",
+    tags = ["manual"],
+)
+
+coverage_merger(
+    name = "merger",
+    tags = ["manual"],
+)
+
+shell_runfiles_test(
+    name = "js_binary_shell_runfiles_test",
+    shell = ":fake_bash",
+    target_under_test = ":bin",
+)
+
+shell_runfiles_test(
+    name = "coverage_merger_shell_runfiles_test",
+    shell = ":fake_bash",
+    target_under_test = ":merger",
+)

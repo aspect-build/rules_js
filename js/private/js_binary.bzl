@@ -788,6 +788,7 @@ def _create_launcher(ctx, log_prefix_rule_set, log_prefix_rule, fixed_args = [],
     paths = _launcher_paths(ctx, nodeinfo, is_windows)
 
     launcher_js = None
+    shell_runfiles = None
     if ctx.attr._use_hermetic_launcher[BuildSettingInfo].value:
         launcher, launcher_js = _js_launcher(ctx, nodeinfo, entry_point_path, log_prefix_rule_set, log_prefix_rule, fixed_args, envs, node_options, paths, is_windows)
         launcher_files = [launcher, launcher_js]
@@ -795,6 +796,9 @@ def _create_launcher(ctx, log_prefix_rule_set, log_prefix_rule, fixed_args = [],
         bash_launcher = _bash_launcher(ctx, entry_point_path, log_prefix_rule_set, log_prefix_rule, fixed_args, envs, node_options, paths)
         launcher = create_windows_native_launcher_script(ctx, bash_launcher) if is_windows else bash_launcher
         launcher_files = [bash_launcher]
+        sh_toolchain = ctx.toolchains["@bazel_tools//tools/sh:toolchain_type"]
+        if is_windows and getattr(sh_toolchain, "shell", None):
+            shell_runfiles = sh_toolchain.shell_runfiles
 
     launcher_files.extend(paths.toolchain_files)
     if nodeinfo.node:
@@ -839,6 +843,8 @@ def _create_launcher(ctx, log_prefix_rule_set, log_prefix_rule, fixed_args = [],
         files = launcher_files,
         transitive_files = transitive_launcher_files,
     ))
+    if shell_runfiles:
+        runfiles = runfiles.merge(shell_runfiles)
 
     return struct(
         executable = launcher,
