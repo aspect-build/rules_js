@@ -158,6 +158,14 @@ platform(
     ],
 )
 
+platform(
+    name = "macos_arm64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
 js_image_layer(
     name = "esbuild_image_linux",
     testonly = True,

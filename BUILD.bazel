@@ -3,6 +3,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@npm//:defs.bzl", "npm_link_all_packages", "npm_link_targets")
 load("@pnpm__links//:defs.bzl", npm_link_pnpm = "npm_link_imported_package")
 load("//js:defs.bzl", "js_library")
+load("//npm/private/test:optional_platform_package_test.bzl", "optional_platform_package_tests")
 
 # Link all packages from the /MODULE npm_translate_lock(name = "npm") and also packages from
 # manual /MODULE npm_import rules to bazel-bin/node_modules as well as the package store
@@ -12,6 +13,8 @@ npm_link_all_packages(
         npm_link_pnpm,
     ],
 )
+
+optional_platform_package_tests(name = "test_optional_platform_package")
 
 # Ensure that jsonplus-plus is in the output tree for the @kubernetes/client-node sandboxed lifecycle
 # hook test case

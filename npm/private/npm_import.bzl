@@ -72,6 +72,7 @@ def npm_imported_package_store_internal():
         has_lifecycle_build_target = {has_lifecycle_build_target},
         has_transitive_closure = {has_transitive_closure},
         npm_package_target = "{npm_package_target}",
+        npm_package_target_conditions = {npm_package_target_conditions},
         package_store_name = _PACKAGE_STORE_NAME,
         lifecycle_hooks_env = {lifecycle_hooks_env},
         lifecycle_hooks_execution_requirements = {lifecycle_hooks_execution_requirements},
@@ -95,6 +96,7 @@ def npm_imported_package_store_internal(
         has_lifecycle_build_target,
         has_transitive_closure,
         npm_package_target,
+        npm_package_target_conditions,
         package_store_name,
         lifecycle_hooks_env,
         lifecycle_hooks_execution_requirements,
@@ -119,6 +121,11 @@ def npm_imported_package_store_internal(
 
     store_target_name = "%s/node_modules/%s" % (utils.package_store_root, package_store_name)
 
+    def on_package_platforms(value, default):
+        if npm_package_target_conditions == None:
+            return value
+        return select({Label(condition): value for condition in npm_package_target_conditions} | {"//conditions:default": default})
+
     # reference target used when referenced by a package with cycles
     npm_package_store_internal(
         name = "{}/ref".format(store_target_name),
@@ -132,7 +139,7 @@ def npm_imported_package_store_internal(
     # post-lifecycle target with reference deps for use in terminal target with transitive closure
     npm_package_store_internal(
         name = "{}/pkg".format(store_target_name),
-        src = "{}/pkg_lc".format(store_target_name) if has_lifecycle_build_target else npm_package_target,
+        src = on_package_platforms("{}/pkg_lc".format(store_target_name) if has_lifecycle_build_target else npm_package_target, None),
         key = key,
         package = package,
         version = version,
@@ -144,7 +151,7 @@ def npm_imported_package_store_internal(
     # package store target with transitive closure of all npm package dependencies
     npm_package_store_internal(
         name = store_target_name,
-        src = None if has_transitive_closure or has_lifecycle_build_target else npm_package_target,
+        src = None if has_transitive_closure or has_lifecycle_build_target else on_package_platforms(npm_package_target, None),
         key = key,
         package = package,
         version = version,
@@ -220,6 +227,7 @@ def npm_imported_package_store_internal(
                        "//conditions:default": [],
                    }),
             copy_srcs_to_bin = False,
+            target_compatible_with = on_package_platforms([], [Label("@platforms//:incompatible")]),
             tool = Label("@rules_js//npm/private/lifecycle/min:bin"),
             out_dirs = [lifecycle_output_dir],
             tags = ["manual"],
@@ -855,9 +863,19 @@ def _npm_import_links_rule_impl(rctx):
 
     public_visibility = ("//visibility:public" in rctx.attr.package_visibility)
 
+    if rctx.attr.oss and rctx.attr.cpus:
+        npm_package_target_conditions = pnpm.to_bazel_os_cpu_constraints(rctx.attr.oss, rctx.attr.cpus)
+    elif rctx.attr.oss:
+        npm_package_target_conditions = pnpm.to_bazel_os_constraints(rctx.attr.oss)
+    elif rctx.attr.cpus:
+        npm_package_target_conditions = pnpm.to_bazel_cpu_constraints(rctx.attr.cpus)
+    else:
+        npm_package_target_conditions = None
+
     npm_link_pkg_bzl_vars = dict(
         deps = _to_deps_attr(deps, deps_oss, deps_cpus),
         npm_package_target = npm_package_target,
+        npm_package_target_conditions = "None" if npm_package_target_conditions == None else starlark_codegen_utils.to_list_attr(npm_package_target_conditions, 2),
         lc_deps = _to_deps_attr(lc_deps, deps_oss, deps_cpus) if has_lifecycle_build_target else "{}",
         has_lifecycle_build_target = has_lifecycle_build_target,
         has_transitive_closure = has_transitive_closure,
@@ -1207,6 +1225,8 @@ npm_import_links_rule = repository_rule(
     attrs = _ATTRS_LINKS | _INTERNAL_COMMON_ATTRS | {
         "deps_oss": attr.string_list_dict(),
         "deps_cpus": attr.string_list_dict(),
+        "oss": attr.string_list(),
+        "cpus": attr.string_list(),
         "transitive_closure": attr.string_list_dict(doc = "Mapping of package store entry labels to a list of names to reference that package as"),
     },
 )
@@ -1231,6 +1251,8 @@ def npm_import(
         deps,
         deps_oss,
         deps_cpus,
+        oss,
+        cpus,
         extra_build_content,
         transitive_closure,
         root_package,
@@ -1301,6 +1323,8 @@ def npm_import(
         deps = deps,
         deps_oss = deps_oss,
         deps_cpus = deps_cpus,
+        oss = oss,
+        cpus = cpus,
         transitive_closure = transitive_closure,
         lifecycle_build_target = has_lifecycle_hooks or has_custom_postinstall,
         lifecycle_hooks_env = lifecycle_hooks_env,

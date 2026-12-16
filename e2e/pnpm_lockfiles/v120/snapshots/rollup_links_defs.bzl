@@ -38,6 +38,7 @@ def npm_imported_package_store_internal():
         has_lifecycle_build_target = False,
         has_transitive_closure = False,
         npm_package_target = "@@rules_js~~npm~lock-<LOCKVERSION>__rollup__2.14.0//:pkg",
+        npm_package_target_conditions = None,
         package_store_name = _PACKAGE_STORE_NAME,
         lifecycle_hooks_env = {},
         lifecycle_hooks_execution_requirements = {},
