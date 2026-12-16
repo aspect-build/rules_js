@@ -70,9 +70,10 @@ elif [ "${RUNFILES_MANIFEST_FILE:-}" ]; then
         exit 1
     fi
 else
-    case "$0" in
-    /*) self="$0" ;;
-    *) self="$PWD/$0" ;;
+    self=$(_normalize_path "$0")
+    case "$self" in
+    /*) ;;
+    *) self="$PWD/$self" ;;
     esac
     while true; do
         if [ -e "$self.runfiles" ]; then

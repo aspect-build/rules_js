@@ -1,0 +1,22 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//js/private:bash.bzl", "BASH_INITIALIZE_RUNFILES")
+
+# The runfiles lookup that every bash js_binary launcher starts with.
+write_file(
+    name = "initialize_runfiles",
+    out = "initialize_runfiles.sh",
+    content = [BASH_INITIALIZE_RUNFILES],
+)
+
+sh_test(
+    name = "windows_drive_self_test",
+    srcs = ["windows_drive_self_test.sh"],
+    args = ["$(rootpath :initialize_runfiles)"],
+    data = [":initialize_runfiles"],
+    # The test fakes Git Bash's uname, and _normalize_path then needs GNU sed for \L.
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
