@@ -32,6 +32,8 @@ def npm_import(name, package, integrity, version, **kwargs):
         deps = {},
         deps_oss = {},
         deps_cpus = {},
+        oss = None,
+        cpus = None,
         extra_build_content = None,
         transitive_closure = None,
         root_package = "",

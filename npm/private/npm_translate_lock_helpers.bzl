@@ -654,11 +654,15 @@ ERROR: can not apply both `pnpm.patchedDependencies` and `npm_translate_lock(pat
 
         deps_oss, deps_cpus = _collect_dep_constraints(packages, package_info)
 
+        optional_only = package_info["optional"] and not link_packages
+
         result_pkg = struct(
             custom_postinstall = custom_postinstall,
             deps = package_info["dependencies"] | package_info["optional_dependencies"],
             deps_oss = deps_oss,
             deps_cpus = deps_cpus,
+            oss = package_info["os"] if optional_only else None,
+            cpus = package_info["cpu"] if optional_only else None,
             integrity = integrity,
             link_packages = link_packages,
             repo_name = repo_name,
