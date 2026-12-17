@@ -515,11 +515,13 @@ def npm_local_package_store_internal(package_store_name, package, version, src, 
         name = "{}/ref".format(store_target_name),
         actual = store_target_name,
         visibility = visibility,
+        tags = tags,
     )
     native.alias(
         name = "{}/pkg".format(store_target_name),
         actual = store_target_name,
         visibility = visibility,
+        tags = tags,
     )
 
 # Util for creating the symlink for a package store dependency referencing
