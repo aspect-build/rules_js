@@ -10,9 +10,11 @@ manifest="$TEST_TMPDIR/custom_manifest"
 (cd "$TEST_SRCDIR" && find . \( -type l -o -type f \) -print) | while IFS= read -r path; do
     printf '%s %s\n' "${path#./}" "$(readlink -f "$TEST_SRCDIR/$path")"
 done >"$manifest"
-# An empty file, and a line Bazel escapes because its key has a space and its
-# target a backslash.
-printf '%s\n' '_main/runfiles/empty_file ' ' _main/runfiles/with\sspace /nonexistent/back\bslash' >>"$manifest"
+relative_manifest="$TEST_TMPDIR/relative_manifest"
+cp "$manifest" "$relative_manifest"
+# An empty file, a symlink whose relative target is not in the manifest, and a
+# line Bazel escapes because its key has a space and its target a backslash.
+printf '%s\n' '_main/runfiles/empty_file ' '_main/runfiles/dangling missing' ' _main/runfiles/with\sspace /nonexistent/back\bslash' >>"$manifest"
 
 unset TEST_SRCDIR RUNFILES_DIR RUNFILES_MANIFEST_FILE
 
@@ -46,6 +48,7 @@ tree=$(trees 1)
     fail "empty_file is not an empty regular file"
 [ "$(readlink "$tree/_main/runfiles/with space")" = '/nonexistent/back\slash' ] ||
     fail "escaped entry was not unescaped"
+[ "$(readlink "$tree/_main/runfiles/dangling")" = 'missing' ] || fail "dangling symlink was not made"
 
 # A second launch with the same manifest reuses the tree.
 touch "$tree/reused"
@@ -75,3 +78,37 @@ if RUNFILES_MANIFEST_FILE="$bad_manifest" "$binary"; then
     fail "a manifest line with an empty key was accepted"
 fi
 [ "$(trees 2)" = "$all_trees" ] || fail "a failed launch left a runfiles tree behind"
+
+# Bazel writes the relative target of an unresolved symlink as it is, and may
+# list the symlink before its target. Windows does not make a symlink to a path
+# that does not exist, so run with an ln that refuses one too.
+relative_tmp="$TEST_TMPDIR/relative"
+mkdir -p "$relative_tmp/bin"
+cat >"$relative_tmp/bin/ln" <<EOF
+#!/usr/bin/env bash
+# Called as \`ln -s target link\` or \`ln -s target... dir/\`.
+link="\${!#}"
+dir=.
+[[ "\$link" != */* ]] || dir="\${link%/*}"
+for target in "\${@:2:\$#-2}"; do
+    [[ "\$target" == /* ]] || target="\$dir/\$target"
+    if [ ! -e "\$target" ]; then
+        echo "ln: \$target does not exist" >&2
+        exit 1
+    fi
+done
+exec "$(command -v ln)" "\$@"
+EOF
+chmod +x "$relative_tmp/bin/ln"
+# `a` leads to a file through a later symlink, and `cli` through a later symlink
+# to a directory.
+printf '%s\n' '_main/runfiles/a/fixture ../b/fixture' '_main/runfiles/b/fixture ../c' \
+    '_main/runfiles/bin/cli ../dep/test_fixture.md' \
+    "_main/runfiles/c $PWD/runfiles/test_fixture.md" "_main/runfiles/dep $PWD/runfiles" >>"$relative_manifest"
+PATH="$relative_tmp/bin:$PATH" TEST_TMPDIR="$relative_tmp" run "$relative_manifest"
+relative_tree=$(echo "$relative_tmp"/js_binary_runfiles.*/*)
+[ "$(readlink "$relative_tree/_main/runfiles/a/fixture")" = '../b/fixture' ] || fail "a relative target was changed"
+for link in a/fixture bin/cli; do
+    [ "$(cat "$relative_tree/_main/runfiles/$link")" = "$(cat "$PWD/runfiles/test_fixture.md")" ] ||
+        fail "$link does not lead to its file in the runfiles tree"
+done

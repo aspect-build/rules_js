@@ -124,9 +124,9 @@ _RUNFILES_TREE_COMPLETE=".js_binary_runfiles_complete"
 # The tree is marked complete last and then renamed into place, so a launch
 # that finds a marked $3 can use it as is, even while other launches race to
 # build it. A $3 without the mark, such as one a cleaner of temporary files
-# emptied, is replaced. Each entry costs one bash iteration: parent
-# directories are made by one batched mkdir, and the symlinks of a directory
-# whose names match their targets' names are made by one ln.
+# emptied, is replaced. Parent directories are made by one batched mkdir. Each
+# pass over the entries makes the symlinks of a directory whose names match
+# their targets' names by one ln.
 function _build_runfiles_tree {
     local manifest="$1" prefix="$2" tree="$3"
     (
@@ -192,38 +192,59 @@ function _build_runfiles_tree {
             printf '%s\0' "${dirs[@]}" | xargs -0 mkdir -p
         fi
 
-        # Pending targets for one `ln -s target... dir/`, capped well below ARG_MAX.
-        group=()
-        group_dir=""
-        group_len=0
-        i=0
-        while [ "$i" -lt ${#keys[@]} ]; do
-            key=${keys[$i]}
-            target=${targets[$i]}
-            i=$((i + 1))
-            if [ -z "$target" ]; then
-                # An empty file, such as an __init__.py Bazel adds to runfiles.
-                : >"$key"
-                continue
-            fi
-            if [ "${key##*/}" != "${target##*/}" ]; then
-                ln -s "$target" "$key" || _fail "Cannot create runfiles symlink $tmp/$key"
-                continue
-            fi
-            dir=${key%/*}
-            [ "$dir" = "$key" ] && dir="."
-            if [ ${#group[@]} -gt 0 ] && { [ "$dir" != "$group_dir" ] || [ "$group_len" -gt 65536 ]; }; then
+        # An unresolved symlink keeps its own target, which is relative to the
+        # symlink and so names a path in this tree. Windows does not make a
+        # symlink to a path that does not exist yet, so each pass defers those
+        # whose target an earlier pass has not made.
+        defer=1
+        while [ ${#keys[@]} -gt 0 ]; do
+            deferred_keys=()
+            deferred_targets=()
+            # Pending targets for one `ln -s target... dir/`, capped well below ARG_MAX.
+            group=()
+            group_dir=""
+            group_len=0
+            i=0
+            while [ "$i" -lt ${#keys[@]} ]; do
+                key=${keys[$i]}
+                target=${targets[$i]}
+                i=$((i + 1))
+                if [ -z "$target" ]; then
+                    # An empty file, such as an __init__.py Bazel adds to runfiles.
+                    : >"$key"
+                    continue
+                fi
+                dir=${key%/*}
+                [ "$dir" = "$key" ] && dir="."
+                if [ "$defer" -eq "1" ] && [[ "$target" != /* && "$target" != [A-Za-z]:/* ]] && [ ! -e "$dir/$target" ]; then
+                    deferred_keys+=("$key")
+                    deferred_targets+=("$target")
+                    continue
+                fi
+                if [ "${key##*/}" != "${target##*/}" ]; then
+                    ln -s "$target" "$key" || _fail "Cannot create runfiles symlink $tmp/$key"
+                    continue
+                fi
+                if [ ${#group[@]} -gt 0 ] && { [ "$dir" != "$group_dir" ] || [ "$group_len" -gt 65536 ]; }; then
+                    ln -s "${group[@]}" "$group_dir/" || _fail "Cannot create runfiles symlinks in $tmp/$group_dir"
+                    group=()
+                    group_len=0
+                fi
+                group_dir=$dir
+                group+=("$target")
+                group_len=$((group_len + ${#target}))
+            done
+            if [ ${#group[@]} -gt 0 ]; then
                 ln -s "${group[@]}" "$group_dir/" || _fail "Cannot create runfiles symlinks in $tmp/$group_dir"
-                group=()
-                group_len=0
             fi
-            group_dir=$dir
-            group+=("$target")
-            group_len=$((group_len + ${#target}))
+            [ ${#deferred_keys[@]} -eq 0 ] && break
+            # Without progress, the targets left are not in the manifest. Make
+            # dangling symlinks, as Bazel does. On Windows ln refuses them, and the
+            # launch fails.
+            [ ${#deferred_keys[@]} -eq ${#keys[@]} ] && defer=0
+            keys=("${deferred_keys[@]}")
+            targets=("${deferred_targets[@]}")
         done
-        if [ ${#group[@]} -gt 0 ]; then
-            ln -s "${group[@]}" "$group_dir/" || _fail "Cannot create runfiles symlinks in $tmp/$group_dir"
-        fi
 
         : >"$_RUNFILES_TREE_COMPLETE"
 
