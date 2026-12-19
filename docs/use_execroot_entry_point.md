@@ -32,13 +32,15 @@ directory, but this has downsides.
 ## What `use_execroot_entry_point` does
 
 **`use_execroot_entry_point = True` (the current default):**
-The entry point used is the one in the target-platform bin
-directory--confusingly called the "execroot entry point" even though the
-execroot encompasses the whole sandbox. In order for the tool's sources to land
-in that directory, they end up being rebuilt for the target platform. With
-everything consolidated in `bazel-out/<target-cfg>/bin/`, Node.js sees a single
-`node_modules` tree. This can be the right choice for some frameworks such as
-Next.js, which expects inputs and outputs to be in the same directory tree.
+The launcher runs the entry point from the tool’s target-configured data.
+Usually this puts the script in the same bin directory as the consuming
+action. Node.js then sees a single `node_modules` tree. This layout suits
+frameworks such as Next.js that expect inputs and outputs in the same tree.
+
+A transition can place a generated script in a different bin directory.
+`js_run_binary` passes its actual path to the launcher. Node.js resolves
+imports relative to that script, while `BAZEL_BINDIR` still points to the
+consuming action’s bin directory.
 
 The tradeoff is that if the exec platform differs from the target platform (for
 example, cross-compiling from macOS to Linux), target-platform artifacts such as

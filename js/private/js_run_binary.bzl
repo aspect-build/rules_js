@@ -1,6 +1,6 @@
 """Runs a js_binary as a build action.
 
-This macro wraps Aspect bazel-lib's run_binary (https://github.com/bazel-contrib/bazel-lib/blob/main/lib/run_binary.bzl)
+This macro specializes Aspect bazel-lib's run_binary (https://github.com/bazel-contrib/bazel-lib/blob/main/lib/run_binary.bzl)
 and adds attributes and features specific to rules_js's js_binary.
 
 Load this with,
@@ -11,10 +11,48 @@ load("@rules_js//js:defs.bzl", "js_run_binary")
 """
 
 load("@bazel_lib//lib:copy_to_bin.bzl", _copy_to_bin = "copy_to_bin")
-load("@bazel_lib//lib:run_binary.bzl", _run_binary = "run_binary")
+load("@bazel_lib//lib:run_binary.bzl", "run_binary_lib")
 load("@bazel_lib//lib:utils.bzl", bazel_lib_utils = "utils")
+load(":js_binary.bzl", "EntryPointInfo")
 load(":js_helpers.bzl", _envs_for_log_level = "envs_for_log_level", _normalize_chdir = "normalize_chdir")
 load(":js_info_files.bzl", _js_info_files = "js_info_files")
+
+def _add_tool_args(ctx, args):
+    tool = ctx.attr.target_tool
+    if not tool or EntryPointInfo not in tool:
+        return
+
+    entry = tool[EntryPointInfo]
+    if entry.file.is_source:
+        # A source file is outside the bin tree. Leave the launcher's existing
+        # no-copy validation and bin-relative resolution in place.
+        return
+
+    # Keep the File for path mapping. Only the path inside a tree is literal.
+    suffix = "/" + entry.path.replace("%", "%%") if entry.path else ""
+    args.add_all(
+        "--bazel-execroot-entry-point",
+        [entry.file],
+        format_each = "%s" + suffix,
+        expand_directories = False,
+    )
+
+def _impl(ctx):
+    return run_binary_lib.implementation(ctx, add_tool_args = _add_tool_args)
+
+_run_binary = rule(
+    implementation = _impl,
+    attrs = run_binary_lib.attrs | {"target_tool": attr.label(allow_files = True)},
+    toolchains = run_binary_lib.toolchains,
+)
+
+def _when_execroot(use_execroot_entry_point, value, default):
+    if use_execroot_entry_point != None:
+        return value if use_execroot_entry_point else default
+    return select({
+        Label("//js:_use_execroot_entry_point_true"): value,
+        "//conditions:default": default,
+    })
 
 def js_run_binary(
         name,
@@ -392,26 +430,12 @@ See https://github.com/aspect-build/rules_js/tree/main/docs#using-binaries-publi
             testonly = kwargs.get("testonly"),
         )
 
-        if use_execroot_entry_point == True:
-            fixed_env["JS_BINARY__USE_EXECROOT_ENTRY_POINT"] = "1"
-            execroot_extra_srcs = [":{}".format(js_runfiles_name)]
-        else:
-            # None: use the flag to decide at analysis time
-            execroot_extra_srcs = select({
-                Label("//js:_use_execroot_entry_point_true"): [":{}".format(js_runfiles_name)],
-                "//conditions:default": [],
-            })
+        execroot_extra_srcs = _when_execroot(use_execroot_entry_point, [":" + js_runfiles_name], [])
 
     if allow_execroot_entry_point_with_no_copy_data_to_bin:
         fixed_env["JS_BINARY__ALLOW_EXECROOT_ENTRY_POINT_WITH_NO_COPY_DATA_TO_BIN"] = "1"
 
-    # When use_execroot_entry_point is None, the env var is resolved at analysis time via the flag.
-    # We use a select() only for the conditional portion and merge with | outside of it, so that
-    # a user-supplied env that is itself a select() remains valid on the right-hand side.
-    execroot_env = select({
-        Label("//js:_use_execroot_entry_point_true"): {"JS_BINARY__USE_EXECROOT_ENTRY_POINT": "1"},
-        "//conditions:default": {},
-    }) if use_execroot_entry_point == None else {}
+    execroot_env = _when_execroot(use_execroot_entry_point, {"JS_BINARY__USE_EXECROOT_ENTRY_POINT": "1"}, {})
 
     # When silent_on_success is None, behavior is controlled by the //js:silent_on_success flag.
     if silent_on_success == None:
@@ -423,6 +447,7 @@ See https://github.com/aspect-build/rules_js/tree/main/docs#using-binaries-publi
     _run_binary(
         name = name,
         tool = tool,
+        target_tool = _when_execroot(use_execroot_entry_point, tool, None),
         env = fixed_env | legacy_env | execroot_env | env,
         srcs = srcs + extra_srcs + execroot_extra_srcs,
         outs = outs,

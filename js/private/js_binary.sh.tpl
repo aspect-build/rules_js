@@ -22,9 +22,14 @@ export PATH
 # Handle --bazel-bindir flag
 # ==============================================================================
 
-# If a --bazel-bindir <path> flag is passed it must be the first two
-# arguments. It is consumed by this launcher script and used to set
-# BAZEL_BINDIR, overriding any value already set in the environment.
+# js_run_binary can prefix --bazel-bindir with the execpath of the target
+# copy of the entry point. Consume both options before forwarding arguments.
+target_entry=""
+if [ "$#" -ge 4 ] && [ "$1" = "--bazel-execroot-entry-point" ] && [ "$3" = "--bazel-bindir" ]; then
+    target_entry="$2"
+    shift 2
+fi
+
 if [ $# -gt 0 ] && [ "$1" = "--bazel-bindir" ]; then
     if [ $# -lt 2 ]; then
         echo "ERROR: --bazel-bindir flag requires a value" >&2
@@ -160,7 +165,11 @@ function resolve_toolchain_path {
 # the environment the program sees, are done by the launcher preload once node is up.
 
 if [ "${JS_BINARY__USE_EXECROOT_ENTRY_POINT:-}" ]; then
-    entry_point=$(resolve_execroot_bin_path "{{entry_point_path}}")
+    if [ -n "$target_entry" ]; then
+        entry_point="$execroot/$target_entry"
+    else
+        entry_point=$(resolve_execroot_bin_path "{{entry_point_path}}")
+    fi
 elif [ "${JS_BINARY__NO_RUNFILES:-}" ]; then
     # Without runfiles, the entry point remains in the tool's configuration.
     # BAZEL_BINDIR belongs to the consuming action and controls its working directory.

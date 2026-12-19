@@ -8,7 +8,15 @@ load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@hermetic_launcher//launcher:lib.bzl", hermetic_launcher = "launcher")
 load("//js/private/coverage:extensions.bzl", "COVERAGE_EXTENSIONS")
 load(":bash.bzl", "BASH_INITIALIZE_RUNFILES")
-load(":js_helpers.bzl", "LOG_LEVELS", "envs_for_log_level", "gather_files_from_js_infos", "gather_runfiles", "normalize_chdir")
+load(":js_helpers.bzl", "LOG_LEVELS", "copy_js_file_to_bin_action", "envs_for_log_level", "gather_files_from_js_infos", "gather_runfiles", "normalize_chdir")
+
+EntryPointInfo = provider(
+    doc = "The entry point as staged in the binary's data files.",
+    fields = {
+        "file": "Entry point file or containing tree artifact.",
+        "path": "Path inside the tree, or empty for a regular file.",
+    },
+)
 
 _ATTRS = {
     "chdir": attr.string(
@@ -767,12 +775,12 @@ def _create_launcher(ctx, log_prefix_rule_set, log_prefix_rule, fixed_args = [],
     else:
         nodeinfo = ctx.toolchains["@rules_nodejs//nodejs:runtime_toolchain_type"].nodeinfo
 
+    entry_subpath = ""
     if DirectoryPathInfo in ctx.attr.entry_point:
-        entry_point = ctx.attr.entry_point[DirectoryPathInfo].directory
-        entry_point_path = "/".join([
-            ctx.attr.entry_point[DirectoryPathInfo].directory.short_path,
-            ctx.attr.entry_point[DirectoryPathInfo].path,
-        ])
+        entry = ctx.attr.entry_point[DirectoryPathInfo]
+        entry_point = entry.directory
+        entry_subpath = entry.path
+        entry_point_path = entry_point.short_path + "/" + entry_subpath
     else:
         if len(ctx.files.entry_point) != 1:
             fail("entry_point must be a single file or a target that provides a DirectoryPathInfo")
@@ -818,6 +826,9 @@ def _create_launcher(ctx, log_prefix_rule_set, log_prefix_rule, fixed_args = [],
 
     # The subset of runfiles that make up the entry point and its data, as opposed to the
     # launcher and its other dependencies.
+    if entry_point.is_source and ctx.attr.copy_data_to_bin and entry_point not in ctx.files.no_copy_to_bin:
+        entry_point = copy_js_file_to_bin_action(ctx, entry_point)
+
     data_runfiles = gather_runfiles(
         ctx = ctx,
         data = ctx.attr.data,
@@ -844,6 +855,10 @@ def _create_launcher(ctx, log_prefix_rule_set, log_prefix_rule, fixed_args = [],
         executable = launcher,
         runfiles = runfiles,
         data_runfiles = data_runfiles,
+        entry_point = EntryPointInfo(
+            file = entry_point,
+            path = entry_subpath,
+        ),
         chdir = chdir,
         # The generated JavaScript launcher, empty when the bash launcher is in use. A depset
         # so that a rule built on create_launcher can republish it verbatim in a `launcher_js`
@@ -906,6 +921,7 @@ def _js_binary_impl(ctx):
         )
 
     return providers + [
+        launcher.entry_point,
         DefaultInfo(
             executable = launcher.executable,
             runfiles = runfiles,

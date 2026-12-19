@@ -75,13 +75,20 @@ const {
 // Handle --bazel-bindir flag
 // ==============================================================================
 
-// If a --bazel-bindir <path> flag is passed it must be the first two
-// arguments. It is consumed by this launcher and used to set BAZEL_BINDIR,
-// overriding any value already set in the environment.
-//
+// js_run_binary can prefix --bazel-bindir with the execpath of the target
+// copy of the entry point. Consume both options before forwarding arguments.
 // The caller's arguments start at index 3: node's own argv[0] and argv[1], then the preload
 // the stub resolved above.
 const argv = process.argv.slice(3)
+let targetEntry
+if (
+    argv.length >= 4 &&
+    argv[0] === '--bazel-execroot-entry-point' &&
+    argv[2] === '--bazel-bindir'
+) {
+    targetEntry = argv[1]
+    argv.splice(0, 2)
+}
 if (argv.length > 0 && argv[0] === '--bazel-bindir') {
     if (argv.length < 2) {
         fs.writeSync(2, 'ERROR: --bazel-bindir flag requires a value\n')
@@ -170,7 +177,9 @@ if (
 
 let entryPoint
 if (process.env.JS_BINARY__USE_EXECROOT_ENTRY_POINT) {
-    entryPoint = resolveExecrootBinPath(execroot, ENTRY_POINT_PATH)
+    entryPoint = targetEntry
+        ? path.join(execroot, targetEntry)
+        : resolveExecrootBinPath(execroot, ENTRY_POINT_PATH)
 } else if (process.env.JS_BINARY__NO_RUNFILES) {
     // Resolve the tool in its own configuration without changing the action's cwd.
     entryPoint = resolveExecrootBinPath(
