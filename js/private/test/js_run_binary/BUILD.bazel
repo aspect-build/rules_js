@@ -1,4 +1,6 @@
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@bazel_lib//lib:diff_test.bzl", "diff_test")
+load("@bazel_lib//lib:directory_path.bzl", "directory_path")
 load("@bazel_lib//lib:testing.bzl", "assert_contains")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
@@ -163,4 +165,43 @@ assert_contains(
 silent_on_success_test_suite(
     name = "silent_on_success_tests",
     tool = ":find_cfg_probe",
+)
+
+# The entry point and the action's output don't always share a bindir.
+copy_to_directory(
+    name = "reader_directory",
+    srcs = ["read_file.mjs"],
+    root_paths = ["."],
+)
+
+platform_transition_filegroup(
+    name = "macos_reader",
+    srcs = [":reader_directory"],
+    target_platform = ":macos",
+)
+
+directory_path(
+    name = "macos_entry_point",
+    directory = ":macos_reader",
+    path = "read_file.mjs",
+)
+
+js_binary(
+    name = "transitioned_reader",
+    entry_point = ":macos_entry_point",
+)
+
+js_run_binary(
+    name = "read_consumer_file",
+    srcs = [":cfg_probe.txt"],
+    args = ["js/private/test/js_run_binary/cfg_probe.txt"],
+    stdout = "consumer_file.txt",
+    tool = ":transitioned_reader",
+    use_execroot_entry_point = True,
+)
+
+assert_contains(
+    name = "transitioned_entry_point_test",
+    actual = ":consumer_file.txt",
+    expected = "probe",
 )

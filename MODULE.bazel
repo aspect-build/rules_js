@@ -22,6 +22,13 @@ bazel_dep(name = "hermetic_launcher", version = "0.0.17")
 # 3.5.0: support for stdout/stderr/exit_code_out/silent_on_success in run_binary
 # 3.7.0: https://github.com/bazel-contrib/bazel-lib/commit/e5c0630270f70dd2c7b50471bb9c872781a55282
 bazel_dep(name = "bazel_lib", version = "3.7.0")
+# For draft validation. Replace this override with a bazel_dep version bump
+# once bazel-contrib/bazel-lib#1338 is released.
+git_override(
+    module_name = "bazel_lib",
+    commit = "0bdb51b848049a03c2e623994c6c067e73e2654b",
+    remote = "https://github.com/zbarsky-openai/bazel-lib.git",
+)
 
 # NB: LOWER BOUND on earliest BCR release of protobuf module, to avoid upgrading the root module by accident
 bazel_dep(name = "protobuf", version = "3.19.6")

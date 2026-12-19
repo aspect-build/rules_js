@@ -85,6 +85,7 @@ bzl_library(
     name = "js_run_binary",
     srcs = ["js_run_binary.bzl"],
     deps = [
+        ":js_binary",
         ":js_helpers",
         ":js_info_files",
         ":js_library",
