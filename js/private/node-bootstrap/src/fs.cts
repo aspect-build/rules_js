@@ -533,24 +533,9 @@ export function patcher(roots: string[]): () => void {
     // fs.promises
     // =========================================================================
 
-    /**
-     * patch fs.promises here.
-     *
-     * this requires a light touch because if we trigger the getter on older nodejs versions
-     * it will log an experimental warning to stderr
-     *
-     * `(node:62945) ExperimentalWarning: The fs.promises API is experimental`
-     *
-     * this api is available as experimental without a flag so users can access it at any time.
-     */
-    const promisePropertyDescriptor = Object.getOwnPropertyDescriptor(
-        fs,
-        'promises'
-    )
-
     let unpatchPromises: Function
 
-    if (promisePropertyDescriptor) {
+    if (fs.promises) {
         const promises: typeof fs.promises = {}
         promises.lstat = util.promisify(fs.lstat)
         // NOTE: node core uses the newer realpath function fs.promises.native instead of fs.realPath
@@ -558,42 +543,20 @@ export function patcher(roots: string[]): () => void {
         promises.readlink = util.promisify(fs.readlink)
         promises.readdir = util.promisify(fs.readdir)
         if (fs.opendir) promises.opendir = util.promisify(fs.opendir)
-        // handle experimental api warnings.
-        // only applies to version of node where promises is a getter property.
-        if (promisePropertyDescriptor.get) {
-            const oldGetter = promisePropertyDescriptor.get.bind(fs)
-            const cachedPromises = {}
 
-            function promisePropertyGetter() {
-                const _promises = oldGetter()
-                Object.assign(cachedPromises, _promises, promises)
-                return cachedPromises
-            }
-            Object.defineProperty(
-                fs,
-                'promises',
-                Object.assign(Object.create(promisePropertyDescriptor), {
-                    get: promisePropertyGetter,
-                })
-            )
+        const unpatchedPromises = Object.keys(promises).reduce(
+            (obj, method) => {
+                obj[method] = fs.promises[method]
+                return obj
+            },
+            {} as Record<string, any>
+        )
 
-            unpatchPromises = function unpatchFsPromises() {
-                Object.defineProperty(fs, 'promises', promisePropertyDescriptor)
-            }
-        } else {
-            const unpatchedPromises = Object.keys(promises).reduce(
-                (obj, method) => {
-                    obj[method] = fs.promises[method]
-                    return obj
-                },
-                Object.create(fs.promises)
-            )
-
-            // api can be patched directly
-            Object.assign(fs.promises, promises)
-            unpatchPromises = function unpatchFsPromises() {
-                Object.assign(fs.promises, unpatchedPromises)
-            }
+        // Mutate fs.promises in place so both `fs.promises` and `node:fs/promises`
+        // (including ESM named exports via syncBuiltinESMExports) receive the patches.
+        Object.assign(fs.promises, promises)
+        unpatchPromises = function unpatchFsPromises() {
+            Object.assign(fs.promises, unpatchedPromises)
         }
     }
 

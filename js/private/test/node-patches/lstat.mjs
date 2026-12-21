@@ -16,6 +16,8 @@
  */
 import * as assert from 'node:assert'
 import * as fs from 'node:fs'
+import * as fsp from 'node:fs/promises'
+import { lstat as fspLstat } from 'node:fs/promises'
 import { withFixtures } from 'inline-fixtures'
 import * as path from 'node:path'
 import * as util from 'node:util'
@@ -328,6 +330,16 @@ describe('testing lstat', async () => {
                     'promises.lstat should find file it file link is out of root'
                 )
 
+                assert.ok(
+                    (await fsp.lstat(linkPath)).isFile(),
+                    'node:fs/promises namespace lstat should find file if link is out of root'
+                )
+
+                assert.ok(
+                    (await fspLstat(linkPath)).isFile(),
+                    'node:fs/promises named lstat should find file if link is out of root'
+                )
+
                 let brokenLinkPath = path.join(fixturesDir, 'a', 'broken-link')
                 fs.symlinkSync(
                     path.join(fixturesDir, 'doesnt-exist'),
@@ -373,6 +385,16 @@ describe('testing lstat', async () => {
                 )
 
                 revertPatches()
+
+                assert.ok(
+                    (await fsp.lstat(linkPath)).isSymbolicLink(),
+                    'node:fs/promises namespace lstat should revert after revertPatches'
+                )
+
+                assert.ok(
+                    (await fspLstat(linkPath)).isSymbolicLink(),
+                    'node:fs/promises named lstat should revert after revertPatches'
+                )
             }
         )
     })
