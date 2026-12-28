@@ -170,6 +170,22 @@ sh_test(
     ],
 )
 
+# npm, npm-no_optional and npm-no_dev read the same lockfile, but only npm sets a custom postinstall for pngjs
+sh_test(
+    name = "shared_package_repo_test",
+    srcs = ["shared_package_repo_test.sh"],
+    args = [
+        "$(rootpath @npm-no_dev//:npm-no_dev__rollup__4.55.2__links.bzl)",
+        "npm__rollup__4.55.2",
+        "$(rootpath @npm-no_dev//:npm-no_dev__pngjs__5.0.0__links.bzl)",
+        "npm-no_optional__pngjs__5.0.0",
+    ],
+    data = [
+        "@npm-no_dev//:npm-no_dev__pngjs__5.0.0__links.bzl",
+        "@npm-no_dev//:npm-no_dev__rollup__4.55.2__links.bzl",
+    ],
+)
+
 js_test(
     name = "pkg_versions_test",
     data = [":node_modules"],

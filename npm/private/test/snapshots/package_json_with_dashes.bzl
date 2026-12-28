@@ -39,3 +39,31 @@ bin = struct(
     webpack_bundle_analyzer_binary = webpack_bundle_analyzer_binary,
     webpack_bundle_analyzer_path = "lib/bin/analyzer.js",
 )
+
+
+def bin_factory(store_target, store_target_dir):
+    return struct(
+        webpack_bundle_analyzer = lambda name, **kwargs: bin_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "lib/bin/analyzer.js",
+            bin_mnemonic = "WebpackBundleAnalyzer",
+            **kwargs
+        ),
+        webpack_bundle_analyzer_test = lambda name, **kwargs: bin_test_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "lib/bin/analyzer.js",
+            **kwargs
+        ),
+        webpack_bundle_analyzer_binary = lambda name, **kwargs: bin_binary_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "lib/bin/analyzer.js",
+            **kwargs
+        ),
+        webpack_bundle_analyzer_path = "lib/bin/analyzer.js",
+    )

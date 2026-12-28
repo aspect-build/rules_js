@@ -39,3 +39,31 @@ bin = struct(
     rollup_binary = rollup_binary,
     rollup_path = "dist/bin/rollup",
 )
+
+
+def bin_factory(store_target, store_target_dir):
+    return struct(
+        rollup = lambda name, **kwargs: bin_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "dist/bin/rollup",
+            bin_mnemonic = "Rollup",
+            **kwargs
+        ),
+        rollup_test = lambda name, **kwargs: bin_test_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "dist/bin/rollup",
+            **kwargs
+        ),
+        rollup_binary = lambda name, **kwargs: bin_binary_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "dist/bin/rollup",
+            **kwargs
+        ),
+        rollup_path = "dist/bin/rollup",
+    )

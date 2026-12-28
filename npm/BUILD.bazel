@@ -68,6 +68,7 @@ bzl_library(
         "//npm/private:npm_translate_lock_helpers",
         "//npm/private:pnpm_extension",
         "//npm/private:pnpm_repository",
+        "@bazel_skylib//lib:structs",
     ],
 )
 

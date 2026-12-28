@@ -434,6 +434,40 @@ def {bin_name}_binary(name, **kwargs):
     )
 """
 
+_BIN_FACTORY_FIELDS_TMPL = """\
+        {bin_name} = lambda name, **kwargs: bin_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "{bin_path}",
+            bin_mnemonic = "{bin_mnemonic}",
+            **kwargs
+        ),
+        {bin_name}_test = lambda name, **kwargs: bin_test_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "{bin_path}",
+            **kwargs
+        ),
+        {bin_name}_binary = lambda name, **kwargs: bin_binary_internal(
+            name,
+            store_target = store_target,
+            store_target_dir = store_target_dir,
+            bin_path = "{bin_path}",
+            **kwargs
+        ),
+        {bin_name}_path = "{bin_path}","""
+
+# `bin` runs the package from the package store of the hub that declared the repository. Hubs that
+# share the repository each make their own `bin` with this function, for their own package store.
+_BIN_FACTORY_TMPL = """
+def bin_factory(store_target, store_target_dir):
+    return struct(
+{factory_fields}
+    )
+"""
+
 _JS_PACKAGE_TMPL = """
 _npm_package_internal(
     name = "pkg",
@@ -681,6 +715,15 @@ def _npm_import_rule_impl(rctx):
                 version = rctx.attr.version,
                 bin_fields = "\n".join(bin_fields),
             ))
+
+            bin_bzl.append(_BIN_FACTORY_TMPL.format(factory_fields = "\n".join([
+                _BIN_FACTORY_FIELDS_TMPL.format(
+                    bin_name = _sanitize_bin_name(name),
+                    bin_mnemonic = _mnemonic_for_bin(_sanitize_bin_name(name)),
+                    bin_path = bins[name],
+                )
+                for name in bins
+            ])))
 
             rctx_files[_PACKAGE_JSON_BZL_FILENAME] = bin_bzl
 
