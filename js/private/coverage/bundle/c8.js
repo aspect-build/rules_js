@@ -4,7 +4,8 @@ import path from 'path'
 
 // Runs in the test action, the only place the V8 data and the instrumented sources are
 // both present. coverage.sh.tpl reads back this exact filename; keep them in sync.
-const stash = path.join(process.env.COVERAGE_DIR, '_rules_js_report.lcov')
+// Bazel's own LCOV merger, which a test rule built on js_test may use, reads only *.dat.
+const stash = path.join(process.env.COVERAGE_DIR, '_rules_js_report.dat')
 
 const LOG_DEBUG = !!process.env.JS_BINARY__LOG_DEBUG
 

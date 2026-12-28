@@ -37,7 +37,7 @@ else
         cat "$COVERAGE_OUTPUT_FILE" >&2
         exit 1
     }
-    [ ! -e "$COVERAGE_DIR/_rules_js_report.lcov" ] || {
+    [ ! -e "$COVERAGE_DIR/_rules_js_report.dat" ] || {
         echo "the report was generated even though the test wrote its own" >&2
         exit 1
     }
@@ -62,6 +62,13 @@ coverage_merger(
 grep -q '^SF:js/private/test/coverage/' "$COVERAGE_OUTPUT_FILE" || { echo "expected SF: under this package" >&2; exit 1; }
 grep -Eq '^DA:[0-9]+,[1-9]' "$COVERAGE_OUTPUT_FILE" || { echo "expected an executed line" >&2; exit 1; }
 grep -Eq '^DA:[0-9]+,0' "$COVERAGE_OUTPUT_FILE" || { echo "expected an unexecuted line" >&2; exit 1; }
+
+# Bazel's own LCOV merger reads only *.dat files from COVERAGE_DIR.
+grep -q '^SF:js/private/test/coverage/' "$COVERAGE_DIR"/*.dat || {
+    echo "expected the report in a .dat file, got:" >&2
+    ls -A "$COVERAGE_DIR" >&2
+    exit 1
+}
 
 # coverage.js deletes the profiles it read once the report exists, and coverage.cjs
 # runs it with an emptied NODE_V8_COVERAGE so that it writes none of its own.

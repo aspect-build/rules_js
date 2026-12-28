@@ -22,7 +22,7 @@ die() {
 run_merger() {
     dir="$(mktemp -d "${TEST_TMPDIR:-/tmp}/merger.XXXXXX")"
     printf "%s" "$1" >"$dir/coverage.dat"
-    [ "$2" = "<none>" ] || printf "%s" "$2" >"$dir/_rules_js_report.lcov"
+    [ "$2" = "<none>" ] || printf "%s" "$2" >"$dir/_rules_js_report.dat"
 
     stderr="$(COVERAGE_DIR="$dir" COVERAGE_OUTPUT_FILE="$dir/coverage.dat" "$merger" 2>&1 >/dev/null)"
     output="$(cat "$dir/coverage.dat")"
@@ -43,7 +43,7 @@ run_merger "# from the test itself" "<none>"
 run_merger "" "SF:c8.js"
 [ "$output" = "SF:c8.js" ] || die "expected the stash to be published, got '$output'"
 # cp, not mv: COVERAGE_DIR may be materialized read-only by the executor.
-[ -e "$dir/_rules_js_report.lcov" ] || die "the stash was consumed (mv) rather than copied (cp)"
+[ -e "$dir/_rules_js_report.dat" ] || die "the stash was consumed (mv) rather than copied (cp)"
 
 # coverage.js ran but had nothing to report: empty coverage, but not a misconfigured
 # rule, so no warning.
