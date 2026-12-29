@@ -347,3 +347,11 @@ coverage_extensions_test(
     enable_runfiles = _ENABLE_RUNFILES,
     entry_point = "extensions.js",
 )
+
+# node must run the report generator as CommonJS whatever package.json is above it.
+coverage_pass_test(
+    name = "module_type",
+    data = ["module_type.js"],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "module_type.js",
+)

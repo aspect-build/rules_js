@@ -1,3 +1,4 @@
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:write_source_files.bzl", "write_source_files")
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 load(":merger.bzl", "coverage_merger")
@@ -12,6 +13,16 @@ write_source_files(
     files = {
         "coverage.js": "//js/private/coverage/bundle:bundle.js",
     },
+)
+
+# node runs a .cjs file as CommonJS even under a package.json with "type": "module",
+# as the bindir has when the root package's package.json is copied there and the
+# runfiles tree holds copies instead of symlinks.
+copy_file(
+    name = "coverage_cjs",
+    src = "coverage.js",
+    out = "coverage.cjs",
+    visibility = ["//visibility:public"],
 )
 
 coverage_merger(

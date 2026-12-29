@@ -14,8 +14,8 @@ def _coverage_test(merger, coverage_report = True):
     if coverage_report:
         # Generate + stash the report in the test action, the same as js_test.
         attrs["_coverage_report"] = attr.label(
-            default = Label("//js/private/coverage:coverage.js"),
-            allow_single_file = [".js"],
+            default = Label("//js/private/coverage:coverage.cjs"),
+            allow_single_file = [".cjs"],
         )
     return rule(
         implementation = js_binary_lib.implementation,

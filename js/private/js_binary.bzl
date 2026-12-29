@@ -997,8 +997,8 @@ js_test = rule(
         # _lcov_merger above then publishes. A test rule built on js_binary_lib needs
         # both halves. See #2901.
         "_coverage_report": attr.label(
-            default = Label("//js/private/coverage:coverage.js"),
-            allow_single_file = [".js"],
+            default = Label("//js/private/coverage:coverage.cjs"),
+            allow_single_file = [".cjs"],
         ),
     }),
     test = True,
