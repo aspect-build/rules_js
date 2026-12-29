@@ -17,7 +17,7 @@ fi
 
 # COVERAGE_DIR is the only channel bazel carries from the test action to this one.
 # coverage.js writes this exact filename; keep the two in sync.
-stash="$COVERAGE_DIR/_rules_js_report.lcov"
+stash="$COVERAGE_DIR/_rules_js_report.dat"
 
 if [ -s "$COVERAGE_OUTPUT_FILE" ]; then
     # The test reported its own coverage (jest, nyc, ...); it owns the output file.
