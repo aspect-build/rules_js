@@ -64,7 +64,7 @@ load("@npm-no_dev__at_jridgewell_gen-mapping__0.3.13__links//:defs.bzl", store_6
 load("@npm-no_dev__at_jridgewell_remapping__2.3.5__links//:defs.bzl", store_61 = "npm_imported_package_store_internal")
 load("@npm-no_dev__at_jridgewell_resolve-uri__3.1.2__links//:defs.bzl", store_62 = "npm_imported_package_store_internal")
 load("@npm-no_dev__at_jridgewell_source-map__0.3.11__links//:defs.bzl", store_63 = "npm_imported_package_store_internal")
-load("@npm-no_dev__at_jridgewell_sourcemap-codec__1.5.5__links//:defs.bzl", store_64 = "npm_imported_package_store_internal")
+load("@npm-no_dev__at_jridgewell_sourcemap-codec__1.5.5__links//:defs.bzl", link_64 = "npm_link_imported_package_store_internal", store_64 = "npm_imported_package_store_internal")
 load("@npm-no_dev__at_jridgewell_trace-mapping__0.3.31__links//:defs.bzl", store_65 = "npm_imported_package_store_internal")
 load("@npm-no_dev__at_jsep-plugin_assignment__1.3.0_jsep_1.4.0__links//:defs.bzl", store_66 = "npm_imported_package_store_internal")
 load("@npm-no_dev__at_jsep-plugin_regex__1.0.4_jsep_1.4.0__links//:defs.bzl", store_67 = "npm_imported_package_store_internal")
@@ -920,30 +920,31 @@ load("@rules_js//npm/private:npm_package_store.bzl", _npm_local_package_store = 
 _IMPORTER_PACKAGES = ["", "js/private/coverage/bundle", "js/private/devserver/src", "js/private/test/image", "js/private/test/image-fixture-a", "js/private/test/image-fixture-d", "js/private/test/image/platform_deps", "js/private/test/js_run_devserver", "js/private/test/node-patches", "js/private/worker/src", "npm/private/lifecycle", "npm/private/test", "npm/private/test/npm_package", "npm/private/test/npm_package_publish", "npm/private/test/subs"]
 
 def _link_pkg_0():
+    link_64()
+    link_269()
+
+def _link_pkg_1():
     link_118()
     link_120()
     link_126()
 
-def _link_pkg_1():
+def _link_pkg_2():
     link_179()
     link_180()
 
-def _link_pkg_2():
+def _link_pkg_3():
     link_197()
     link_546()
 
-def _link_pkg_3():
+def _link_pkg_4():
     link_206()
     link_207()
     link_750()
 
-def _link_pkg_4():
+def _link_pkg_5():
     link_219()
     _fp_link_2()
     _fp_link_3()
-
-def _link_pkg_5():
-    link_269()
 
 def _link_pkg_6():
     link_280()
@@ -965,12 +966,12 @@ def _link_pkg_10():
     _fp_link_5()
 
 _LINK_PACKAGE_FNS = {
-    "npm/private/lifecycle": _link_pkg_0,
-    "js/private/test/image/platform_deps": _link_pkg_1,
-    "js/private/test/js_run_devserver": _link_pkg_2,
-    "npm/private/test": _link_pkg_3,
-    "js/private/test/image": _link_pkg_4,
-    "js/private/coverage/bundle": _link_pkg_5,
+    "js/private/coverage/bundle": _link_pkg_0,
+    "npm/private/lifecycle": _link_pkg_1,
+    "js/private/test/image/platform_deps": _link_pkg_2,
+    "js/private/test/js_run_devserver": _link_pkg_3,
+    "npm/private/test": _link_pkg_4,
+    "js/private/test/image": _link_pkg_5,
     "npm/private/test/npm_package": _link_pkg_6,
     "js/private/worker/src": _link_pkg_7,
     "js/private/test/image-fixture-a": _link_pkg_8,
@@ -1972,6 +1973,12 @@ def npm_link_all_packages(name = "node_modules", imported_links = [], prod = Tru
     _npm_link_all_packages(name, imported_links, prod, dev, link_targets, is_importer)
 
 _LINK_TARGETS = {
+    "js/private/coverage/bundle": {
+        "prod": [
+            ":node_modules/@jridgewell/sourcemap-codec",
+            ":node_modules/c8",
+        ],
+    },
     "npm/private/lifecycle": {
         "prod": [
             ":node_modules/@pnpm/lifecycle",
@@ -2004,9 +2011,6 @@ _LINK_TARGETS = {
             ":node_modules/@image-test/a",
             ":node_modules/@image-test/d",
         ],
-    },
-    "js/private/coverage/bundle": {
-        "prod": [":node_modules/c8"],
     },
     "npm/private/test/npm_package": {
         "prod": [

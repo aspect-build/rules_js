@@ -1,7 +1,9 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//js:defs.bzl", "js_binary", "js_test")
 load("//js/private/coverage:merger.bzl", "coverage_merger")
 load(":merger_test.bzl", "merger_test_suite")
-load(":test.bzl", "coverage_child_test", "coverage_extensions_test", "coverage_keep_profiles_test", "coverage_nested_bin_test", "coverage_nested_test_test", "coverage_no_report_test", "coverage_own_files_test", "coverage_pass_test", "coverage_preexisting_test", "coverage_transpiled_test")
+load(":test.bzl", "compiled_files", "coverage_bundle_test", "coverage_byte_order_mark_test", "coverage_checked_in_test", "coverage_child_test", "coverage_downleveled_test", "coverage_extensions_test", "coverage_keep_profiles_test", "coverage_multi_line_test", "coverage_nested_bin_test", "coverage_nested_test_test", "coverage_no_report_test", "coverage_own_files_test", "coverage_pass_test", "coverage_preexisting_test", "coverage_shared_line_test", "coverage_source_map_test", "coverage_transpiled_test", "coverage_uncalled_test", "report_merger")
 
 package(default_testonly = True)
 
@@ -160,12 +162,16 @@ if [ -z "$record" ]; then
     exit 1
 fi
 for expected in "FN:1,transpiledCovered" "FNDA:1,transpiledCovered" "FNDA:0,transpiledUncovered" "DA:5,0" "DA:8,1"; do
-    echo "$record" | grep -qxF "$expected" || {
+    grep -qxF "$expected" <<<"$record" || {
         echo "expected '$expected' in the report for transpiled_lib.js:" >&2
         echo "$record" >&2
         exit 1
     }
 done
+if grep -F "(empty-report)" "$COVERAGE_OUTPUT_FILE" >&2; then
+    echo "expected every script to be reported as run" >&2
+    exit 1
+fi
 """,
     visibility = ["//visibility:public"],
 )
@@ -179,6 +185,553 @@ coverage_transpiled_test(
     enable_runfiles = _ENABLE_RUNFILES,
     entry_point = "transpiled.js",
 )
+
+# Compiled files of source_map.ts.
+_SOURCE_MAPS = {
+    "source_map": {},
+    # Newer node versions have the source map of this one under another URL than the script.
+    "[id]": {},
+    "sources_content": {"sourcesContent": ["\n".join([
+        "type Name = string",
+        "",
+        "function sourceMapCovered(name: Name) {",
+        "    console.log('covered', name)",
+        "}",
+        "",
+        "function sourceMapUncovered() {",
+        "    console.log('uncovered')",
+        "}",
+        "",
+        "sourceMapCovered('source map')",
+    ])]},
+    # More lines than the file has, as tsc writes for a file with a raw U+2028.
+    "extra_lines": {"mappings": "AAEA" + 8 * ";AACA" + 3 * ";AAAA"},
+}
+
+[
+    write_file(
+        name = name + "_js",
+        out = name + ".js",
+        content = [
+            "function sourceMapCovered(name) {",
+            "    console.log('covered', name)",
+            "}",
+            "",
+            "function sourceMapUncovered() {",
+            "    console.log('uncovered')",
+            "}",
+            "",
+            "sourceMapCovered('source map')",
+            "function notInTheSourceMap() {}",
+            "//# sourceMappingURL={}.js.map".format(name),
+        ],
+    )
+    for name in _SOURCE_MAPS
+]
+
+# Unless set above, generated line n is source line n + 2.
+[
+    write_file(
+        name = name + "_js_map",
+        out = name + ".js.map",
+        content = [json.encode({
+            "version": 3,
+            "file": name + ".js",
+            "sources": ["source_map.ts"],
+            "names": [],
+            "mappings": "AAEA" + 8 * ";AACA",
+        } | source_text)],
+    )
+    for name, source_text in _SOURCE_MAPS.items()
+]
+
+[
+    compiled_files(
+        name = name + "_compiled",
+        srcs = ["source_map.ts"],
+        outs = [
+            name + ".js",
+            name + ".js.map",
+        ],
+    )
+    for name in _SOURCE_MAPS
+]
+
+report_merger(
+    name = "source_map_merger",
+    expected = [
+        "SF:js/private/test/coverage/source_map.ts",
+        "FN:3,sourceMapCovered",
+        "FNDA:1,sourceMapCovered",
+        "FNDA:0,sourceMapUncovered",
+        "DA:4,1",
+        "DA:8,0",
+    ],
+    unexpected = "^SF:.*([.]js|brackets[.]ts)$",
+)
+
+coverage_source_map_test(
+    name = "source_map",
+    data = [
+        "source_map.ts",
+        ":source_map_compiled",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "source_map.js",
+)
+
+coverage_source_map_test(
+    name = "sources_content",
+    data = [":sources_content_compiled"],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "sources_content.js",
+)
+
+coverage_source_map_test(
+    name = "extra_lines",
+    data = [":extra_lines_compiled"],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "extra_lines.js",
+)
+
+# The source that the map of brackets.js names is not in the coverage manifest.
+write_file(
+    name = "brackets_js",
+    out = "brackets.js",
+    content = [
+        "require('./[id].js')",
+        "//# sourceMappingURL=brackets.js.map",
+    ],
+)
+
+write_file(
+    name = "brackets_js_map",
+    out = "brackets.js.map",
+    content = [json.encode({
+        "version": 3,
+        "file": "brackets.js",
+        "sources": ["brackets.ts"],
+        "names": [],
+        "mappings": "AAAA",
+    })],
+)
+
+coverage_source_map_test(
+    name = "brackets",
+    data = [
+        "brackets.js",
+        "brackets.js.map",
+        ":[id]_compiled",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "brackets.js",
+)
+
+# Node before 20.5 does not report the line lengths of compiled files.
+write_file(
+    name = "no_line_lengths_js",
+    out = "no_line_lengths.js",
+    content = [
+        "delete require('node:module').SourceMap.prototype.lineLengths",
+        "require('./source_map.js')",
+    ],
+)
+
+coverage_source_map_test(
+    name = "no_line_lengths",
+    data = [
+        "no_line_lengths.js",
+        ":source_map_compiled",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "no_line_lengths.js",
+)
+
+# A missing source map or one without mappings must not fail the test. Node drops them in the
+# root process, but not in a child.
+write_file(
+    name = "bad_map_js",
+    out = "bad_map.js",
+    content = [
+        "const { execFileSync } = require('node:child_process')",
+        "for (const lib of ['./bad_map_lib.js', './missing_map_lib.js']) {",
+        "    execFileSync(process.execPath, [require.resolve(lib)])",
+        "}",
+        "require('./source_map.js')",
+    ],
+)
+
+write_file(
+    name = "bad_map_lib_js",
+    out = "bad_map_lib.js",
+    content = ["//# sourceMappingURL=bad_map_lib.js.map"],
+)
+
+write_file(
+    name = "missing_map_lib_js",
+    out = "missing_map_lib.js",
+    content = ["//# sourceMappingURL=missing_map_lib.js.map"],
+)
+
+write_file(
+    name = "bad_map_lib_js_map",
+    out = "bad_map_lib.js.map",
+    content = [json.encode({
+        "version": 3,
+        "sources": ["source_map.ts"],
+    })],
+)
+
+coverage_source_map_test(
+    name = "bad_map",
+    data = [
+        "bad_map.js",
+        "bad_map_lib.js",
+        "bad_map_lib.js.map",
+        "missing_map_lib.js",
+        ":source_map_compiled",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "bad_map.js",
+)
+
+# Bundles are not mapped to their sources, so both are reported as never executed.
+write_file(
+    name = "bundle_js",
+    out = "bundle.js",
+    content = [
+        "var modules = {",
+        "    b: function () {",
+        "        console.log('bundle uncovered')",
+        "    },",
+        "}",
+        "console.log('bundle covered')",
+        "//# sourceMappingURL=bundle.js.map",
+    ],
+)
+
+write_file(
+    name = "bundle_js_map",
+    out = "bundle.js.map",
+    content = [json.encode({
+        "version": 3,
+        "file": "bundle.js",
+        "sources": [
+            "bundle_b.ts",
+            "bundle_a.ts",
+        ],
+        "names": [],
+        "mappings": ";;AAAA;;;ACAA",
+    })],
+)
+
+report_merger(
+    name = "bundle_merger",
+    expected = [
+        "SF:js/private/test/coverage/bundle_a.ts",
+        "SF:js/private/test/coverage/bundle_b.ts",
+        "DA:1,0",
+    ],
+    unexpected = "^FN:1,b$|^DA:1,[1-9]",
+)
+
+coverage_bundle_test(
+    name = "bundle",
+    data = [
+        "bundle.js",
+        "bundle.js.map",
+        "bundle_a.ts",
+        "bundle_b.ts",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "bundle.js",
+)
+
+# Generated, like the output of ts_project, so that they are not in the coverage manifest.
+[
+    copy_file(
+        name = file + "_copy",
+        src = "compiled/" + file,
+        out = file,
+    )
+    for file in [
+        "byte_order_mark.js",
+        "byte_order_mark.js.map",
+        "byte_order_mark.mjs",
+        "byte_order_mark.mjs.map",
+        "downleveled.js",
+        "downleveled.js.map",
+        "multi_line.js",
+        "multi_line.js.map",
+        "shared_line.js",
+        "shared_line.js.map",
+        "uncalled.js",
+        "uncalled.js.map",
+    ]
+]
+
+# Compiled by swc 1.16.32 with target es2016, which leaves parts of the function unmapped.
+compiled_files(
+    name = "uncalled_compiled",
+    srcs = ["uncalled.ts"],
+    outs = [
+        "uncalled.js",
+        "uncalled.js.map",
+    ],
+)
+
+report_merger(
+    name = "uncalled_merger",
+    expected = [
+        "SF:js/private/test/coverage/uncalled.ts",
+        "FNF:1",
+        "FNDA:0,uncalled",
+        "DA:2,0",
+        "DA:3,0",
+        "DA:4,0",
+        "DA:7,1",
+    ],
+)
+
+coverage_uncalled_test(
+    name = "uncalled",
+    data = [":uncalled_compiled"],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "uncalled.js",
+)
+
+# Compiled by tsc 5.9.3 with target es2022. Only one side of the conditional on line 7
+# runs. Line 16 has only a name that is not ASCII.
+compiled_files(
+    name = "multi_line_compiled",
+    srcs = ["multi_line.ts"],
+    outs = [
+        "multi_line.js",
+        "multi_line.js.map",
+    ],
+)
+
+report_merger(
+    name = "multi_line_merger",
+    expected = [
+        "SF:js/private/test/coverage/multi_line.ts",
+        "FNDA:1,multiLine",
+        "BRDA:7,0,0,0",
+        "DA:7,1",
+        "DA:16,1",
+    ],
+)
+
+coverage_multi_line_test(
+    name = "multi_line",
+    data = [":multi_line_compiled"],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "multi_line.js",
+)
+
+# Compiled by tsc 5.9.3 with target es2019, which adds branches and a constructor that do not run.
+compiled_files(
+    name = "downleveled_compiled",
+    srcs = ["downleveled.ts"],
+    outs = [
+        "downleveled.js",
+        "downleveled.js.map",
+    ],
+)
+
+report_merger(
+    name = "downleveled_merger",
+    expected = [
+        "SF:js/private/test/coverage/downleveled.ts",
+        "DA:4,1",
+        "DA:5,1",
+        "DA:7,1",
+        "DA:8,0",
+    ],
+)
+
+coverage_downleveled_test(
+    name = "downleveled",
+    data = [":downleveled_compiled"],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "downleveled.js",
+)
+
+# Compiled by esbuild 0.28.2 with target es2022. Lines 4, 16 and 22 start with the end of code that never
+# ran. On line 4 also `else if (` is mapped to that code.
+compiled_files(
+    name = "shared_line_compiled",
+    srcs = ["shared_line.ts"],
+    outs = [
+        "shared_line.js",
+        "shared_line.js.map",
+    ],
+)
+
+report_merger(
+    name = "shared_line_merger",
+    expected = [
+        "SF:js/private/test/coverage/shared_line.ts",
+        "FNDA:1,get small",
+        "DA:3,0",
+        "DA:4,2",
+        "DA:5,1",
+        "DA:15,0",
+        "DA:16,1",
+        "DA:21,0",
+        "DA:22,1",
+    ],
+)
+
+coverage_shared_line_test(
+    name = "shared_line",
+    data = [":shared_line_compiled"],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "shared_line.js",
+)
+
+# Compiled by tsc 5.9.3 with target es2022. The offsets of the profile include the byte order mark of
+# byte_order_mark.js, but not the one of byte_order_mark.mjs.
+compiled_files(
+    name = "byte_order_mark_compiled",
+    srcs = ["byte_order_mark.ts"],
+    outs = [
+        "byte_order_mark.js",
+        "byte_order_mark.js.map",
+        "byte_order_mark.mjs",
+        "byte_order_mark.mjs.map",
+    ],
+)
+
+write_file(
+    name = "byte_order_mark_main_js",
+    out = "byte_order_mark_main.js",
+    content = [
+        "require('./byte_order_mark.js')",
+        "import('./byte_order_mark.mjs')",
+    ],
+)
+
+report_merger(
+    name = "byte_order_mark_merger",
+    expected = [
+        "SF:js/private/test/coverage/byte_order_mark.ts",
+        "FNDA:2,sign",
+        "DA:2,2",
+        "DA:4,0",
+        "DA:6,2",
+        "DA:7,0",
+    ],
+)
+
+coverage_byte_order_mark_test(
+    name = "byte_order_mark",
+    data = [
+        "byte_order_mark_main.js",
+        ":byte_order_mark_compiled",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "byte_order_mark_main.js",
+)
+
+# The script is in the coverage manifest, the source its map names is not.
+write_file(
+    name = "checked_in_js_map",
+    out = "checked_in.js.map",
+    content = [json.encode({
+        "version": 3,
+        "file": "checked_in.js",
+        "sources": ["checked_in.ts"],
+        "sourcesContent": ["\n".join([
+            "function checkedInCovered() {",
+            "    console.log('checked in covered')",
+            "}",
+            "",
+            "function checkedInUncovered() {",
+            "    console.log('checked in uncovered')",
+            "}",
+            "",
+            "checkedInCovered()",
+        ])],
+        "names": [],
+        "mappings": "AAAA" + 8 * ";AACA",
+    })],
+)
+
+report_merger(
+    name = "checked_in_merger",
+    expected = [
+        "SF:js/private/test/coverage/checked_in.ts",
+        "FNDA:1,checkedInCovered",
+        "FNDA:0,checkedInUncovered",
+    ],
+)
+
+coverage_checked_in_test(
+    name = "checked_in",
+    data = [
+        "checked_in.js",
+        "checked_in.js.map",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "checked_in.js",
+)
+
+coverage_transpiled_test(
+    name = "real_path",
+    data = [
+        "real_path.js",
+        "transpiled.js",
+        "transpiled_lib.js",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "real_path.js",
+    patch_node_fs = False,
+)
+
+write_file(
+    name = "real_path_compiled_js",
+    out = "real_path_compiled.js",
+    content = ["require('./source_map.js')"],
+)
+
+# The second child has no source maps: it cuts the comment and the call off [id].js.
+write_file(
+    name = "real_path_child_js",
+    out = "real_path_child.js",
+    content = [
+        "const { execFileSync } = require('node:child_process')",
+        "const { prototype } = require('node:module')",
+        "if (process.argv[2]) {",
+        "    const compile = prototype._compile",
+        "    prototype._compile = function (code, ...args) {",
+        "        const [functions] = code.split('sourceMapCovered(\\'')",
+        "        return compile.call(this, functions, ...args)",
+        "    }",
+        "    require('./[id].js')",
+        "} else {",
+        "    execFileSync(process.execPath, [require.resolve('./[id].js')])",
+        "    execFileSync(process.execPath, [__filename, 'no source maps'])",
+        "}",
+    ],
+)
+
+[
+    coverage_source_map_test(
+        name = name,
+        data = [
+            name + ".js",
+            ":{}_compiled".format(compiled),
+        ],
+        enable_runfiles = _ENABLE_RUNFILES,
+        entry_point = name + ".js",
+        patch_node_fs = False,
+    )
+    for name, compiled in {
+        "real_path_compiled": "source_map",
+        "real_path_child": "[id]",
+    }.items()
+]
 
 # Only the root node process generates the report; a child that re-enters bootstrap.cjs
 # must not generate a second one (child_lib.js asserts that), and the child's own V8

@@ -1,6 +1,7 @@
 {
     "type": "module",
     "dependencies": {
+        "@jridgewell/sourcemap-codec": "1.5.5",
         "c8": "10.1.3"
     },
     "devDependencies": {
