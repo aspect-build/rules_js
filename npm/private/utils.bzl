@@ -4,7 +4,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
 load("@bazel_lib//lib:repo_utils.bzl", "repo_utils")
 load("@bazel_skylib//lib:paths.bzl", "paths")
 
-# Bazel 9+ supports target_type="directory" on ctx.actions.symlink which creates
+# Bazel 8.6+ supports target_type="directory" on ctx.actions.symlink which creates
 # junctions instead of file symlinks on Windows. Without this, Node.js gets EPERM
 # when traversing symlinks created by declare_symlink on Bazel 8+/Windows.
 # See https://github.com/bazelbuild/bazel/issues/26701
