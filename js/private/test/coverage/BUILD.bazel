@@ -160,7 +160,7 @@ if [ -z "$record" ]; then
     exit 1
 fi
 for expected in "FN:1,transpiledCovered" "FNDA:1,transpiledCovered" "FNDA:0,transpiledUncovered" "DA:5,0" "DA:8,1"; do
-    echo "$record" | grep -qxF "$expected" || {
+    grep -qxF "$expected" <<<"$record" || {
         echo "expected '$expected' in the report for transpiled_lib.js:" >&2
         echo "$record" >&2
         exit 1

@@ -11,13 +11,13 @@ for tarball in "$@"; do
     contents=$(tar -tzf "$tarball")
 
     # npm/pnpm pack everything under a top-level "package/" directory.
-    echo "$contents" | grep -q '^package/package.json$' || {
+    grep -q '^package/package.json$' <<<"$contents" || {
         echo "FAIL: expected package/package.json in $tarball, GOT:"
         echo "$contents"
         exit 1
     }
 
-    echo "$contents" | grep -q '^package/index.js$' || {
+    grep -q '^package/index.js$' <<<"$contents" || {
         echo "FAIL: expected package/index.js in $tarball, GOT:"
         echo "$contents"
         exit 1
