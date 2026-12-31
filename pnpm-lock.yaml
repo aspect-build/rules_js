@@ -39,6 +39,9 @@ importers:
 
   js/private/coverage/bundle:
     dependencies:
+      '@jridgewell/sourcemap-codec':
+        specifier: 1.5.5
+        version: 1.5.5
       c8:
         specifier: 10.1.3
         version: 10.1.3

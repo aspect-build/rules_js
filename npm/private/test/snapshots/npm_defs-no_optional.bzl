@@ -37,7 +37,7 @@ load("@npm-no_optional__at_jridgewell_gen-mapping__0.3.13__links//:defs.bzl", st
 load("@npm-no_optional__at_jridgewell_remapping__2.3.5__links//:defs.bzl", store_34 = "npm_imported_package_store_internal")
 load("@npm-no_optional__at_jridgewell_resolve-uri__3.1.2__links//:defs.bzl", store_35 = "npm_imported_package_store_internal")
 load("@npm-no_optional__at_jridgewell_source-map__0.3.11__links//:defs.bzl", store_36 = "npm_imported_package_store_internal")
-load("@npm-no_optional__at_jridgewell_sourcemap-codec__1.5.5__links//:defs.bzl", store_37 = "npm_imported_package_store_internal")
+load("@npm-no_optional__at_jridgewell_sourcemap-codec__1.5.5__links//:defs.bzl", link_37 = "npm_link_imported_package_store_internal", store_37 = "npm_imported_package_store_internal")
 load("@npm-no_optional__at_jridgewell_trace-mapping__0.3.31__links//:defs.bzl", store_38 = "npm_imported_package_store_internal")
 load("@npm-no_optional__at_jsep-plugin_assignment__1.3.0_jsep_1.4.0__links//:defs.bzl", store_39 = "npm_imported_package_store_internal")
 load("@npm-no_optional__at_jsep-plugin_regex__1.0.4_jsep_1.4.0__links//:defs.bzl", store_40 = "npm_imported_package_store_internal")
@@ -857,6 +857,14 @@ def _link_pkg_2():
     link_743(dev=True)
 
 def _link_pkg_3():
+    link_37()
+    link_92(dev=True)
+    link_93(dev=True)
+    link_94(dev=True)
+    link_179()
+    link_638(dev=True)
+
+def _link_pkg_4():
     link_74()
     link_76()
     link_82()
@@ -865,13 +873,6 @@ def _link_pkg_3():
     link_94(dev=True)
     link_95(dev=True)
     link_96(dev=True)
-    link_638(dev=True)
-
-def _link_pkg_4():
-    link_92(dev=True)
-    link_93(dev=True)
-    link_94(dev=True)
-    link_179()
     link_638(dev=True)
 
 def _link_pkg_5():
@@ -923,8 +924,8 @@ _LINK_PACKAGE_FNS = {
     "js/private/test/node-patches": _link_pkg_0,
     "npm/private/test": _link_pkg_1,
     "": _link_pkg_2,
-    "npm/private/lifecycle": _link_pkg_3,
-    "js/private/coverage/bundle": _link_pkg_4,
+    "js/private/coverage/bundle": _link_pkg_3,
+    "npm/private/lifecycle": _link_pkg_4,
     "js/private/worker/src": _link_pkg_5,
     "js/private/devserver/src": _link_pkg_6,
     "js/private/test/image/platform_deps": _link_pkg_7,
@@ -1885,6 +1886,18 @@ _LINK_TARGETS = {
             ":node_modules/typescript",
         ],
     },
+    "js/private/coverage/bundle": {
+        "prod": [
+            ":node_modules/@jridgewell/sourcemap-codec",
+            ":node_modules/c8",
+        ],
+        "dev": [
+            ":node_modules/@rollup/plugin-commonjs",
+            ":node_modules/@rollup/plugin-json",
+            ":node_modules/@rollup/plugin-node-resolve",
+            ":node_modules/rollup",
+        ],
+    },
     "npm/private/lifecycle": {
         "prod": [
             ":node_modules/@pnpm/lifecycle",
@@ -1897,15 +1910,6 @@ _LINK_TARGETS = {
             ":node_modules/@rollup/plugin-node-resolve",
             ":node_modules/@rollup/plugin-replace",
             ":node_modules/@rollup/plugin-terser",
-            ":node_modules/rollup",
-        ],
-    },
-    "js/private/coverage/bundle": {
-        "prod": [":node_modules/c8"],
-        "dev": [
-            ":node_modules/@rollup/plugin-commonjs",
-            ":node_modules/@rollup/plugin-json",
-            ":node_modules/@rollup/plugin-node-resolve",
             ":node_modules/rollup",
         ],
     },
