@@ -28,9 +28,10 @@ use_repo(npm, "npm")
 ```
 """
 
-load("//npm/private:npm_import.bzl", "npm_import", "npm_import_lib")
+load("@bazel_skylib//lib:structs.bzl", "structs")
+load("//npm/private:npm_import.bzl", "npm_import", "npm_import_lib", "npm_import_links_defs")
 load("//npm/private:npm_translate_lock.bzl", "npm_translate_lock_lib", "parse_and_verify_lock")
-load("//npm/private:npm_translate_lock_generate.bzl", "generate_repository_files")
+load("//npm/private:npm_translate_lock_generate.bzl", "generate_repository_files", "links_bzl_filename")
 load("//npm/private:npm_translate_lock_helpers.bzl", npm_translate_lock_helpers = "helpers")
 load("//npm/private:pnpm_extension.bzl", "DEFAULT_PNPM_REPO_NAME", "resolve_pnpm_repositories")
 load("//npm/private:pnpm_repository.bzl", "pnpm_repository", _DEFAULT_PNPM_VERSION = "DEFAULT_PNPM_VERSION", _LATEST_PNPM_VERSION = "LATEST_PNPM_VERSION")
@@ -82,12 +83,16 @@ def _npm_extension_impl(module_ctx):
             replace_packages[attr.package] = "@@{}//{}:{}".format(attr.replacement.repo_name, attr.replacement.package, attr.replacement.name)
 
     # Process npm_translate_lock and npm_import tags
+    locks = []
     for mod in module_ctx.modules:
         for attr in mod.tags.npm_translate_lock:
-            _npm_translate_lock_bzlmod(module_ctx, mod, attr, exclude_package_contents_config, replace_packages)
+            locks.append(_npm_translate_lock_imports(module_ctx, mod, attr, exclude_package_contents_config, replace_packages))
 
         for i in mod.tags.npm_import:
             _npm_import_bzlmod(i)
+
+    for lock in _share_package_repos(locks):
+        _npm_translate_lock_repos(**lock)
 
     return module_ctx.extension_metadata(reproducible = True)
 
@@ -131,7 +136,7 @@ _hub_repo = repository_rule(
     },
 )
 
-def _npm_translate_lock_bzlmod(module_ctx, mod, attr, exclude_package_contents_config, replace_packages):
+def _npm_translate_lock_imports(module_ctx, mod, attr, exclude_package_contents_config, replace_packages):
     state = parse_and_verify_lock(module_ctx, mod, attr)
 
     module_ctx.report_progress("Generating starlark for npm dependencies")
@@ -149,6 +154,64 @@ def _npm_translate_lock_bzlmod(module_ctx, mod, attr, exclude_package_contents_c
         rctx = module_ctx,
     )
 
+    return dict(attr = attr, state = state, imports = imports)
+
+def _package_repo_identity(i):
+    # Everything that decides which files a package repository fetches and what it does to them.
+    return repr((
+        i.package_key,
+        i.package,
+        i.version,
+        i.url,
+        i.commit,
+        i.integrity,
+        i.patch_tool,
+        i.patch_args,
+        i.patches,
+        i.custom_postinstall,
+        i.lifecycle_hooks,
+        i.exclude_package_contents,
+        i.exclude_package_contents_presets,
+        i.npm_auth,
+        i.npm_auth_basic,
+        i.npm_auth_username,
+        i.npm_auth_password,
+    ))
+
+def _share_package_repos(locks):
+    """Points hubs that would fetch the same package at the package repository of the first of them.
+
+    The other hubs' package repositories are still declared, for users who load them directly.
+
+    Args:
+        locks: the results of _npm_translate_lock_imports()
+
+    Returns:
+        The locks, with three fields added to each import: the `package_repo_name` that the hub uses, and
+        whether that repository needs a package_json.bzl and a bzl_library for any of its hubs
+    """
+    repos = {}
+    for lock in locks:
+        for i in lock["imports"]:
+            repo = repos.setdefault(_package_repo_identity(i), dict(
+                package_repo_name = i.repo_name,
+                generate_package_json_bzl = False,
+                generate_bzl_library_targets = False,
+            ))
+            if i.is_direct_dep:
+                repo["generate_package_json_bzl"] = True
+            if lock["attr"].generate_bzl_library_targets:
+                repo["generate_bzl_library_targets"] = True
+
+    return [
+        lock | dict(imports = [
+            struct(**(structs.to_dict(i) | repos[_package_repo_identity(i)]))
+            for i in lock["imports"]
+        ])
+        for lock in locks
+    ]
+
+def _npm_translate_lock_repos(attr, state, imports):
     # attr.pnpm_lock.repo_name is a canonical repository name, so it needs to be qualified with an extra '@'.
     link_workspace = "@" + attr.pnpm_lock.repo_name
 
@@ -163,10 +226,10 @@ def _npm_translate_lock_bzlmod(module_ctx, mod, attr, exclude_package_contents_c
             deps_oss = i.deps_oss,
             deps_cpus = i.deps_cpus,
             integrity = i.integrity,
-            generate_package_json_bzl = i.is_direct_dep,
+            generate_package_json_bzl = i.generate_package_json_bzl,
             extract_full_archive = None,
             extra_build_content = "",
-            generate_bzl_library_targets = attr.generate_bzl_library_targets,
+            generate_bzl_library_targets = i.generate_bzl_library_targets,
             lifecycle_hooks = i.lifecycle_hooks if i.lifecycle_hooks else [],
             lifecycle_hooks_env = i.lifecycle_hooks_env,
             lifecycle_hooks_execution_requirements = i.lifecycle_hooks_execution_requirements,
@@ -195,6 +258,36 @@ def _npm_translate_lock_bzlmod(module_ctx, mod, attr, exclude_package_contents_c
         state,
         imports,
     )
+
+    # A copy of each package's links defs.bzl in the hub, so that loading `@npm//:defs.bzl` does
+    # not fetch every `__links` repository. The `__links` repositories remain for direct loads.
+    for i in imports:
+        files[links_bzl_filename(i.repo_name)] = npm_import_links_defs(
+            # The same values npm_import() passes to npm_import_links_rule, with the rule's attribute
+            # defaults in place of None.
+            struct(
+                key = i.package_key,
+                package = i.package,
+                version = i.version,
+                root_package = state.root_package(),
+                deps = i.deps,
+                deps_oss = i.deps_oss or {},
+                deps_cpus = i.deps_cpus or {},
+                transitive_closure = i.transitive_closure or {},
+                lifecycle_build_target = bool(i.lifecycle_hooks) or bool(i.custom_postinstall),
+                lifecycle_hooks_env = i.lifecycle_hooks_env,
+                lifecycle_hooks_execution_requirements = i.lifecycle_hooks_execution_requirements,
+                lifecycle_hooks_use_default_shell_env = i.lifecycle_hooks_use_default_shell_env,
+                bins = i.bins,
+                package_visibility = i.package_visibility,
+                replace_package = i.replace_package or "",
+                exclude_package_contents = i.exclude_package_contents or [],
+                exclude_package_contents_presets = i.exclude_package_contents_presets,
+            ),
+            # The hub can see the package repositories by their apparent names, but the defs.bzl
+            # macros run in the BUILD file that calls them, so pass a canonical label string.
+            'str(Label("@{}//:pkg"))'.format(i.package_repo_name),
+        )
 
     _hub_repo(
         name = attr.name,
