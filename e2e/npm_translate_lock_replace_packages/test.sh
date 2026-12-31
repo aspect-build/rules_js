@@ -31,7 +31,7 @@ npm_utils.npm_replace_package(\
 # Build should fail with the expected error
 output=$(bazel build //... 2>&1) || true
 
-if echo "$output" | grep -q 'The "npm.npm_replace_package" tag can only be used in the root Bazel module'; then
+if grep -q 'The "npm.npm_replace_package" tag can only be used in the root Bazel module' <<<"$output"; then
     echo "SUCCESS: Got expected error about npm_replace_package in non-root module"
 else
     echo "ERROR: Expected error message about npm_replace_package not found"

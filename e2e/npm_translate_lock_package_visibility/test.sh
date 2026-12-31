@@ -20,7 +20,7 @@ bazel clean --expunge 2>/dev/null || true
 
 # Test that package_visibility restrictions are enforced for local node_modules references
 build_output=$(bazel build //packages/from-local:from_local_lib 2>&1 || true)
-if ! echo "$build_output" | grep -q "is not visible from"; then
+if ! grep -q "is not visible from" <<<"$build_output"; then
     echo "ERROR: expected visibility error message 'is not visible from' but got:"
     echo "$build_output"
     exit 1
