@@ -168,6 +168,10 @@ for expected in "FN:1,transpiledCovered" "FNDA:1,transpiledCovered" "FNDA:0,tran
         exit 1
     }
 done
+if grep -F "(empty-report)" "$COVERAGE_OUTPUT_FILE" >&2; then
+    echo "expected every script to be reported as run" >&2
+    exit 1
+fi
 """,
     visibility = ["//visibility:public"],
 )
@@ -672,6 +676,62 @@ coverage_checked_in_test(
     enable_runfiles = _ENABLE_RUNFILES,
     entry_point = "checked_in.js",
 )
+
+coverage_transpiled_test(
+    name = "real_path",
+    data = [
+        "real_path.js",
+        "transpiled.js",
+        "transpiled_lib.js",
+    ],
+    enable_runfiles = _ENABLE_RUNFILES,
+    entry_point = "real_path.js",
+    patch_node_fs = False,
+)
+
+write_file(
+    name = "real_path_compiled_js",
+    out = "real_path_compiled.js",
+    content = ["require('./source_map.js')"],
+)
+
+# The second child has no source maps: it cuts the comment and the call off [id].js.
+write_file(
+    name = "real_path_child_js",
+    out = "real_path_child.js",
+    content = [
+        "const { execFileSync } = require('node:child_process')",
+        "const { prototype } = require('node:module')",
+        "if (process.argv[2]) {",
+        "    const compile = prototype._compile",
+        "    prototype._compile = function (code, ...args) {",
+        "        const [functions] = code.split('sourceMapCovered(\\'')",
+        "        return compile.call(this, functions, ...args)",
+        "    }",
+        "    require('./[id].js')",
+        "} else {",
+        "    execFileSync(process.execPath, [require.resolve('./[id].js')])",
+        "    execFileSync(process.execPath, [__filename, 'no source maps'])",
+        "}",
+    ],
+)
+
+[
+    coverage_source_map_test(
+        name = name,
+        data = [
+            name + ".js",
+            ":{}_compiled".format(compiled),
+        ],
+        enable_runfiles = _ENABLE_RUNFILES,
+        entry_point = name + ".js",
+        patch_node_fs = False,
+    )
+    for name, compiled in {
+        "real_path_compiled": "source_map",
+        "real_path_child": "[id]",
+    }.items()
+]
 
 # Only the root node process generates the report; a child that re-enters bootstrap.cjs
 # must not generate a second one (child_lib.js asserts that), and the child's own V8

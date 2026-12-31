@@ -2,7 +2,7 @@ import { decode } from '@jridgewell/sourcemap-codec'
 import { Report } from 'c8'
 import fs from 'fs'
 import path from 'path'
-import { fileURLToPath } from 'url'
+import { fileURLToPath, pathToFileURL } from 'url'
 
 // Runs in the test action, the only place the V8 data and the instrumented sources are
 // both present. coverage.sh.tpl reads back this exact filename; keep them in sync.
@@ -233,14 +233,80 @@ report.exclude = manifest
 // source map that another one has, so collect the source maps first.
 const loadReports = report._loadReports
 report._loadReports = () => {
-    const reports = loadReports.call(report)
-    for (const profile of reports) {
-        const cache = profile?.['source-map-cache'] ?? {}
+    // COVERAGE_DIR can hold JSON files that are not profiles.
+    const profiles = loadReports
+        .call(report)
+        .filter((profile) => Array.isArray(profile?.result))
+    for (const profile of profiles) {
+        const cache = profile['source-map-cache'] ?? {}
         for (const [url, sourceMap] of Object.entries(cache)) {
             if (sourceMap.data) sourceMaps.set(toPath(url), sourceMap)
         }
     }
-    return reports
+    for (const profile of profiles) useRunfilesPaths(profile)
+    return profiles
+}
+
+// Without the fs patches, node names a module by its real path rather than its runfiles
+// path. They are always off on Windows.
+function useRunfilesPaths(profile) {
+    for (const script of profile.result) {
+        const file = script.url.startsWith('file://') && toPath(script.url)
+        const runfile = file && runfileOf(file)
+        if (!runfile) continue
+
+        const url = pathToFileURL(runfile).href
+        const map = sourceMaps.get(file)
+        if (Array.isArray(map?.data?.sources)) {
+            const sources = map.data.sources.map((source) =>
+                moveSource(source, file, runfile)
+            )
+            const moved = { ...map, data: { ...map.data, sources } }
+            // Node leaves the key out of a profile without source maps.
+            profile['source-map-cache'] ??= {}
+            profile['source-map-cache'][url] = moved
+            sourceMaps.set(runfile, moved)
+        }
+        script.url = url
+    }
+}
+
+let manifestRunfiles
+const runfiles = new Map()
+function runfileOf(file) {
+    if (file.startsWith(process.env.JS_COVERAGE__RUNFILES + path.sep)) return
+    manifestRunfiles ??= new Map(
+        manifest.globSync().map((f) => {
+            const runfile = path.join(pwd, f)
+            return [fs.realpathSync(runfile), runfile]
+        })
+    )
+    if (!runfiles.has(file)) {
+        runfiles.set(file, manifestRunfiles.get(file) ?? compiledRunfile(file))
+    }
+    return runfiles.get(file)
+}
+
+// The manifest does not name compiled files, but the path of a runfile is the end of its
+// real path.
+function compiledRunfile(file) {
+    if (sourceMaps.get(file)?.data.sources?.length !== 1) return undefined
+    const parts = file.split(path.sep)
+    while (parts.shift() !== undefined) {
+        const runfile = path.join(pwd, ...parts)
+        if (fs.existsSync(runfile) && fs.realpathSync(runfile) === file) {
+            return runfile
+        }
+    }
+    return undefined
+}
+
+// Keeps the position of a source relative to its script.
+function moveSource(source, from, to) {
+    const file = source?.startsWith('file://') && toPath(source)
+    if (!file) return source
+    const relative = path.relative(path.dirname(from), file)
+    return pathToFileURL(path.resolve(path.dirname(to), relative)).href
 }
 
 let compiled = []
