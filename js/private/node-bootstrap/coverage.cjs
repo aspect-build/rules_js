@@ -187,6 +187,7 @@ function startCollection() {
 // startCollection sets above before any of the program is compiled.
 function sourceMapCache(result) {
     const { findSourceMap } = require('node:module')
+    const { fileURLToPath } = require('node:url')
     const cache = {}
     for (const { url } of result) {
         // Skip node's own builtins, and anything not compiled from a file.
@@ -194,7 +195,9 @@ function sourceMapCache(result) {
             continue
         }
         try {
-            const map = findSourceMap(url)
+            // Newer node versions encode a name such as `[id].js` in the URL they keep the map
+            // under, but not in the URL of the script. For an ES module both are the same.
+            const map = findSourceMap(url) ?? findSourceMap(fileURLToPath(url))
             if (map) {
                 cache[url] = { data: map.payload, lineLengths: map.lineLengths }
             }

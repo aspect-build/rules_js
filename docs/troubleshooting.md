@@ -306,11 +306,24 @@ by another kind of test, such as an `sh_test`, and a custom test rule built on
 `js_binary_lib` without the rules_js reporter, such as a Jest or Vitest rule, are not
 profiled, unless a process that is collecting starts them.
 
+### Coverage of compiled files needs a source map
+
+The coverage of a `.ts` source is measured when the `.js` file that the test runs has a
+source map, and only for lines that have compiled code. A few lines can be wrong, since the
+compiler moves and adds code. The first line of a function that was never called can count as
+not covered although the code that defines it ran, and so can lines that ran in code minified
+by swc. A line that did not run can count as covered in minified code, before an `else`
+without braces compiled by esbuild, after a rejected `await` compiled to ES5, and when the
+compiler adds code for newer syntax, such as a private class field. Branches are those of the
+compiled code, and functions that Babel adds for older targets are counted.
+`/* c8 ignore */` comments have no effect there. Bundles are not mapped to their sources.
+
 ### Coverage runs count against the test's timeout
 
 Because the report is produced by the test itself, generating it consumes the
-target's own `timeout`/`size` budget. Converting V8 coverage to lcov takes time
-proportional to the number of instrumented files, so a test that sits near its
+target's own `timeout`/`size` budget. Converting V8 coverage to lcov takes longer the
+more instrumented or compiled files the test loads, and the larger their source maps
+are, so a test that sits near its
 timeout under `bazel test` may need a larger `size` or `timeout` to pass under
 `bazel coverage`.
 
